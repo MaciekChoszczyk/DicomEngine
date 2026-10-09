@@ -1,0 +1,104 @@
+﻿cmake_minimum_required (VERSION 3.20)
+
+# Enable Hot Reload for MSVC compilers if supported.
+if (POLICY CMP0141)
+  cmake_policy(SET CMP0141 NEW)
+  set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<IF:$<AND:$<C_COMPILER_ID:MSVC>,$<CXX_COMPILER_ID:MSVC>>,$<$<CONFIG:Debug,RelWithDebInfo>:EditAndContinue>,$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>>")
+endif()
+
+project ("DicomEngine" VERSION 1.0.0)
+
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+find_package(Vulkan REQUIRED)
+find_package(GDCM REQUIRED)
+find_package(glfw3 CONFIG REQUIRED)
+find_package(VulkanMemoryAllocator CONFIG REQUIRED)
+find_package(imgui CONFIG REQUIRED)
+
+find_program(GLSLC glslc HINTS ENV VULKAN_SDK PATH_SUFFIXES Bin bin REQUIRED)
+
+set(SHADERS
+    "shaders/simple.vert"
+    "shaders/MIP.frag"
+    "shaders/dvr.frag"
+    "shaders/pathtrace.comp"
+)
+
+set(SPV_SHADERS "")
+foreach(SHADER ${SHADERS})
+    get_filename_component(SHADER_NAME ${SHADER} NAME)
+    set(SPIRV_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/${SHADER_NAME}.spv")
+    
+    add_custom_command(
+        OUTPUT ${SPIRV_OUTPUT}
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
+        COMMAND ${GLSLC} "${CMAKE_CURRENT_SOURCE_DIR}/${SHADER}" -o "${SPIRV_OUTPUT}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${SHADER}"
+        COMMENT "Compiling shader: ${SHADER} -> ${SPIRV_OUTPUT}"
+    )
+    list(APPEND SPV_SHADERS ${SPIRV_OUTPUT})
+endforeach()
+
+add_executable(DicomEngine 
+    "main.cpp"
+    "DicomEngine.cpp" 
+    "DicomEngine.h"
+    "DicomLoader.cpp"
+    "DicomLoader.h"
+    "VulkanWindow.h" 
+    "VulkanWindow.cpp"
+    "VulkanDevice.h"
+    "VulkanDevice.cpp"
+    "VulkanSwapChain.h"
+    "VulkanSwapChain.cpp"
+    "VulkanRenderPass.h"
+    "VulkanRenderPass.cpp"
+    "VulkanFramebuffers.h"
+    "VulkanFramebuffers.cpp"
+    "VulkanPipeline.h"
+    "VulkanPipeline.cpp"
+    ${SPV_SHADERS}
+    "VulkanRenderer.h" 
+    "VulkanRenderer.cpp" 
+    "VulkanBuffer.h"
+    "VulkanBuffer.cpp" 
+    "Vertex.h" 
+    "VulkanImage.h"
+    "VulkanImage.cpp" 
+    "VulkanTypes.h" 
+    "OrbitCamera.h" 
+    "Camera.h" 
+    "InputManager.h" 
+    "InputManager.cpp" 
+    "Camera.cpp"
+    "VulkanComputePipeline.h"
+    "VulkanComputePipeline.cpp"
+    "VulkanUI.h"
+    "VulkanUI.cpp"
+ "denoiser/OptixDenoiserWrapper.h" "denoiser/OptixDenoiserWrapper.cpp")
+
+add_custom_command(TARGET DicomEngine POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_BINARY_DIR}/shaders"
+        "$<TARGET_FILE_DIR:DicomEngine>/shaders"
+)
+
+target_include_directories(DicomEngine PRIVATE 
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${Vulkan_INCLUDE_DIRS}
+    ${GDCM_INCLUDE_DIRS}
+    "C:/ProgramData/NVIDIA Corporation/OptiX SDK 9.1.0/include"
+    "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.4/include"
+)
+target_link_libraries(DicomEngine PUBLIC 
+Vulkan::Vulkan 
+gdcmMSFF glfw 
+GPUOpen::VulkanMemoryAllocator
+imgui::imgui
+"C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.4/lib/x64/cuda.lib"
+"C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.4/lib/x64/cudart.lib"
+)
+

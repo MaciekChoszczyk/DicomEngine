@@ -1,0 +1,375 @@
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0, rgba32f) uniform writeonly image2D outputImage;
+
+layout(binding = 1) uniform sampler3D volumeData;
+
+layout(binding = 2, rgba32f) uniform image2D accumImage;
+
+layout(binding = 3, rgba16f) uniform writeonly image2D normalOutputImage;
+
+layout(binding = 4, rg16f)   uniform writeonly image2D flowOutputImage;
+
+layout(push_constant) uniform PushConstants {
+    mat4 invViewProj;
+    mat4 prevViewProj;
+    vec4 cameraPos;
+    vec4 volumeScale;
+    float windowCenter;
+    float windowWidth;
+    float rescaleSlope;
+    float rescaleIntercept;
+    float time;
+    int frameIndex;
+    int renderMode;
+    float padding[14];
+} pc;
+
+
+
+uint wangHash(inout uint seed) {
+    seed = uint(seed ^ uint(61)) ^ uint(seed >> uint(16));
+    seed *= uint(9);
+    seed = seed ^ (seed >> 4);
+    seed *= uint(0x27d4eb2d);
+    seed = seed ^ (seed >> 15);
+    return seed;
+}
+
+float rand(inout uint seed) {
+    return float(wangHash(seed)) / 4294967296.0;
+}
+
+vec3 sampleHG(vec3 dir, float g, inout uint seed) {
+    float xi1 = rand(seed);
+    float xi2 = rand(seed);
+
+    float cosTheta;
+    if (abs(g) < 0.001) {
+        cosTheta = 1.0 - 2.0 * xi1;
+    } else {
+        float sqr = (1.0 - g * g) / (1.0 - g + 2.0 * g * xi1);
+        cosTheta = (1.0 + g * g - sqr * sqr) / (2.0 * g);
+    }
+
+    float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+    float phi = 6.28318530718 * xi2;
+
+    vec3 v1 = abs(dir.x) > 0.1 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 v2 = normalize(cross(dir, v1));
+    vec3 v3 = cross(v2, dir);
+
+    return normalize(sinTheta * cos(phi) * v2 + sinTheta * sin(phi) * v3 + cosTheta * dir);
+}
+
+bool intersectBox(vec3 rayOrigin, vec3 rayDir, vec3 boxMax, out float tNear, out float tFar) {
+
+    vec3 boxMin = vec3(0.0);
+    vec3 invDir = 1.0 / rayDir;
+
+    vec3 t0 = (boxMin - rayOrigin) * invDir;
+    vec3 t1 = (boxMax - rayOrigin) * invDir;
+
+    vec3 tMin = min(t0, t1);
+    vec3 tMax = max(t0, t1);
+
+    tNear = max(max(tMin.x, tMin.y), tMin.z);
+    tFar  = min(min(tMax.x, tMax.y), tMax.z);
+
+    return (tNear <= tFar) && (tFar > 0.0);
+}
+
+struct TissueSample {
+    float extinction; 
+    vec3 albedo;       
+    float g;          
+};
+
+TissueSample sampleTissue(vec3 worldPos, vec3 boxMax) {
+    TissueSample tissue;
+    tissue.extinction = 0.0;
+    tissue.albedo = vec3(0.0);
+    tissue.g = 0.85;
+
+    vec3 tc = worldPos / boxMax;
+    tc.y = 1.0 - tc.y; 
+
+    if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0)))) {
+        return tissue;
+    }
+
+
+    if (tc.y > 0.70) {  // table cutoff
+        return tissue; 
+    }
+  
+    float raw = texture(volumeData, tc).r * 65535.0;
+    float hu = raw * pc.rescaleSlope + pc.rescaleIntercept;
+
+    float minHU = pc.windowCenter - 0.5 * pc.windowWidth;
+    float maxHU = pc.windowCenter + 0.5 * pc.windowWidth;
+
+    if (hu < minHU || hu > maxHU) {
+        return tissue;
+    }
+    
+    if (hu < -600.0) {
+        tissue.extinction = 0.0;
+        tissue.albedo = vec3(0.0);
+    }
+
+    else if (hu < -50.0) {
+        float t = (hu - (-600.0)) / 550.0;
+        tissue.extinction = 0.8 * pow(t, 2.0);
+        tissue.albedo = vec3(0.65, 0.45, 0.35); 
+        tissue.g = 0.75;
+    }
+
+    else if (hu < 120.0) {
+        float t = (hu - (-50.0)) / 170.0;
+        tissue.extinction = 2.0 + 8.0 * t;
+        tissue.albedo = mix(vec3(0.50, 0.15, 0.10), vec3(0.70, 0.25, 0.15), t); 
+        tissue.g = 0.80;
+    }
+
+    else if (hu < 300.0) {
+        float t = (hu - 120.0) / 180.0;
+        tissue.extinction = 15.0 + 40.0 * t;
+        tissue.albedo = mix(vec3(0.85, 0.05, 0.02), vec3(0.98, 0.15, 0.05), t); 
+        tissue.g = 0.88;
+    }
+ 
+    else {
+        float t = clamp((hu - 300.0) / 500.0, 0.0, 1.0);
+        tissue.extinction = 60.0 + 140.0 * pow(t, 1.5);
+        tissue.albedo = mix(vec3(0.95, 0.90, 0.80), vec3(1.0, 0.98, 0.92), t);
+        tissue.g = 0.92;
+    }
+
+    return tissue;
+}
+
+
+float getExtinctionOnly(vec3 worldPos, vec3 boxMax) {
+    return sampleTissue(worldPos, boxMax).extinction;
+}
+
+
+
+vec3 computeVolumeNormal(vec3 worldPos, vec3 boxMax) {
+    
+    float delta = 0.002;
+
+    float dx = getExtinctionOnly(worldPos + vec3(delta, 0.0, 0.0), boxMax) 
+             - getExtinctionOnly(worldPos - vec3(delta, 0.0, 0.0), boxMax);
+    float dy = getExtinctionOnly(worldPos + vec3(0.0, delta, 0.0), boxMax) 
+             - getExtinctionOnly(worldPos - vec3(0.0, delta, 0.0), boxMax);
+    float dz = getExtinctionOnly(worldPos + vec3(0.0, 0.0, delta), boxMax) 
+             - getExtinctionOnly(worldPos - vec3(0.0, 0.0, delta), boxMax);
+
+    vec3 grad = vec3(dx, dy, dz);
+    float len = length(grad);
+    
+    return (len > 0.0001) ? normalize(-grad) : vec3(0.0);
+}
+
+void main() {
+    ivec2 pixelCoord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 imgSize = imageSize(outputImage);
+
+    if (pixelCoord.x >= imgSize.x || pixelCoord.y >= imgSize.y) {
+        return;
+    }
+
+    vec3 boxMax = pc.volumeScale.xyz;
+    vec3 rayOrigin = pc.cameraPos.xyz;
+
+    vec3 primaryNormal = vec3(0.0);
+    vec3 primaryHitPos = vec3(0.0);
+    bool capturedGeometry = false;
+
+    vec2 centerUV = (vec2(pixelCoord) + 0.5) / vec2(imgSize);
+    vec2 centerNDC = centerUV * 2.0 - 1.0;
+
+    vec4 geomNear = pc.invViewProj * vec4(centerNDC, 0.0, 1.0);
+    vec4 geomFar  = pc.invViewProj * vec4(centerNDC, 1.0, 1.0);
+    vec3 geomDir  = normalize(geomFar.xyz / geomFar.w - geomNear.xyz / geomNear.w);
+
+    float gtNear, gtFar;
+    if (intersectBox(rayOrigin, geomDir, boxMax, gtNear, gtFar)) {
+        gtNear = max(gtNear, 0.0);
+        
+        const int GEOM_STEPS = 96;
+        float geomStepSize = (gtFar - gtNear) / float(GEOM_STEPS);
+        float geomT = gtNear;
+
+        for (int gs = 0; gs < GEOM_STEPS; ++gs) {
+            vec3 testPos = rayOrigin + geomDir * geomT;
+            float ext = getExtinctionOnly(testPos, boxMax);
+
+            if (ext > 0.8) {
+                primaryHitPos = testPos;
+              
+                if (ext < 5.0) {
+                    primaryNormal = vec3(0.0); 
+                } else {
+                    primaryNormal = computeVolumeNormal(testPos, boxMax); 
+                }
+                
+                capturedGeometry = true;
+                break;
+            }
+            geomT += geomStepSize;
+        }
+    }
+
+    int samplesCount = (pc.renderMode > 0) ? pc.renderMode : 2;
+    vec3 frameRadiance = vec3(0.0);
+
+    for (int sampleIdx = 0; sampleIdx < samplesCount; ++sampleIdx) {
+        uint seed = uint(pixelCoord.x * 1973 + pixelCoord.y * 9277 
+                         + int(pc.frameIndex * samplesCount + sampleIdx) * 26699);
+
+        vec2 jitter = vec2(rand(seed), rand(seed));
+        vec2 uv = (vec2(pixelCoord) + jitter) / vec2(imgSize);
+        vec2 ndc = uv * 2.0 - 1.0;
+
+        vec4 targetNear = pc.invViewProj * vec4(ndc, 0.0, 1.0);
+        vec4 targetFar  = pc.invViewProj * vec4(ndc, 1.0, 1.0);
+
+        vec3 rayDir = normalize(targetFar.xyz / targetFar.w - targetNear.xyz / targetNear.w);
+
+        float tNear, tFar;
+        if (!intersectBox(rayOrigin, rayDir, boxMax, tNear, tFar)) {
+            continue; 
+        }
+        tNear = max(tNear, 0.0);
+
+        const float SIGMA_MAX = 120.0;
+        const vec3 LIGHT_DIR = normalize(vec3(0.65, 0.6, 0.45));
+        const vec3 LIGHT_COLOR = vec3(1.4, 1.35, 1.25);
+
+        vec3 throughput = vec3(1.0);
+        vec3 sampleRadiance = vec3(0.0);
+        vec3 currentPos = rayOrigin + rayDir * tNear;
+        vec3 currentDir = rayDir;
+
+        const int MAX_BOUNCES = 3;
+
+        for (int bounce = 0; bounce < MAX_BOUNCES; ++bounce) {
+            float bNear, bFar;
+            if (!intersectBox(currentPos, currentDir, boxMax, bNear, bFar)) {
+                break;
+            }
+            float t = max(bNear, 0.001);
+
+            bool hit = false;
+            TissueSample hitTissue;
+
+            for (int step = 0; step < 160; ++step) {
+                float xi = rand(seed);
+                t -= log(max(xi, 0.00001)) / SIGMA_MAX;
+
+                if (t >= bFar) {
+                    break;
+                }
+
+                vec3 samplePos = currentPos + currentDir * t;
+                TissueSample cur = sampleTissue(samplePos, boxMax);
+
+                if (rand(seed) < (cur.extinction / SIGMA_MAX)) {
+                    currentPos = samplePos;
+                    hitTissue = cur;
+                    hit = true;
+                    break;
+                }
+            }
+
+            if (!hit) {
+                break;
+            }
+
+            float sNear, sFar;
+            if (intersectBox(currentPos, LIGHT_DIR, boxMax, sNear, sFar)) {
+                float shadowDist = max(sFar, 0.0);
+                const int SHADOW_STEPS = (bounce == 0) ? 8 : 4;
+                float stepSize = shadowDist / float(SHADOW_STEPS);
+                
+                float shadowT = stepSize * 0.5;
+                float opticalDepth = 0.0;
+
+                for (int s = 0; s < SHADOW_STEPS; ++s) {
+                    opticalDepth += getExtinctionOnly(currentPos + LIGHT_DIR * shadowT, boxMax) * stepSize;
+                    shadowT += stepSize;
+                    if (opticalDepth > 4.0) break;
+                }
+                //vec3 directLight = LIGHT_COLOR * exp(-opticalDepth);
+                vec3 directLight = vec3(1.1, 1.05, 1.0) * exp(-opticalDepth * 1.5);
+                sampleRadiance += throughput * hitTissue.albedo * directLight;
+                // temp
+                if (hitTissue.extinction > 25.0) {
+                    vec3 viewDir = -currentDir;
+                    vec3 halfVec = normalize(LIGHT_DIR + viewDir);
+                    vec3 norm = computeVolumeNormal(currentPos, boxMax);
+                    float NdotH = max(dot(norm, halfVec), 0.0);
+                    float spec = pow(NdotH, 32.0); 
+                    sampleRadiance += throughput * vec3(0.15) * spec * exp(-opticalDepth);
+                }
+                //
+            }
+
+            throughput *= hitTissue.albedo * 0.7;
+            currentDir = sampleHG(currentDir, hitTissue.g, seed);
+
+            if (max(throughput.r, max(throughput.g, throughput.b)) < 0.02) {
+                break;
+            }
+        }
+
+        frameRadiance += sampleRadiance;
+    }
+
+    frameRadiance /= float(samplesCount);
+
+    vec3 finalColor;
+    if (pc.frameIndex == 0) {
+        imageStore(accumImage, pixelCoord, vec4(frameRadiance, 1.0));
+        finalColor = frameRadiance;
+    } else {
+        vec3 prevRadiance = imageLoad(accumImage, pixelCoord).rgb;
+        vec3 accumulated = mix(prevRadiance, frameRadiance, 1.0 / float(pc.frameIndex + 1));
+        imageStore(accumImage, pixelCoord, vec4(accumulated, 1.0));
+        finalColor = accumulated;
+    }
+
+    //vec3 mapped = finalColor / (finalColor + vec3(1.0));
+    //mapped = pow(mapped, vec3(1.0 / 2.2));
+
+    // temp
+    vec3 mapped = (finalColor * (2.51 * finalColor + 0.03)) / (finalColor * (2.43 * finalColor + 0.59) + 0.14);
+    mapped = clamp(mapped, 0.0, 1.0);
+    mapped = pow(mapped, vec3(1.0 / 2.2));
+    //
+
+    vec2 motionVector = vec2(0.0);
+    if (capturedGeometry) {
+        vec4 prevClip = pc.prevViewProj * vec4(primaryHitPos, 1.0);
+        if (prevClip.w > 0.0001) {
+            vec2 prevNDC = prevClip.xy / prevClip.w;
+            vec2 prevUV = prevNDC * 0.5 + 0.5;
+            
+            motionVector = (prevUV - centerUV) * vec2(imgSize);
+        }
+    }
+
+
+    if (length(motionVector) < 0.02) {
+        motionVector = vec2(0.0);
+    }
+
+    imageStore(normalOutputImage, pixelCoord, vec4(primaryNormal, 1.0));
+    imageStore(flowOutputImage, pixelCoord, vec4(motionVector, 0.0, 0.0));
+    imageStore(outputImage, pixelCoord, vec4(mapped, 1.0));
+}

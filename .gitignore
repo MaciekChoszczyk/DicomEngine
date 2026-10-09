@@ -1,0 +1,7 @@
+out/
+build/
+.vs/
+*.dcm
+*.rdc
+*.ngfx-capture
+vcpkg_installed/

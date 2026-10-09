@@ -1,0 +1,734 @@
+﻿#include "DicomEngine.h"
+#include <iostream>
+
+DicomEngine::DicomEngine()
+	: vulkanWindow(1920, 1080, "DicomEngine"),
+	vulkanDevice(vulkanWindow) {
+
+	inputManager.init(vulkanWindow.getGLFWwindow());
+	glfwSetInputMode(vulkanWindow.getGLFWwindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+
+
+	vulkanSwapChain = std::make_unique<VulkanSwapChain>(vulkanDevice, vulkanWindow);
+	vulkanRenderPass = std::make_unique<VulkanRenderPass>(vulkanDevice, vulkanSwapChain->getImageFormat());
+	vulkanFramebuffers = std::make_unique<VulkanFramebuffers>(vulkanDevice, *vulkanSwapChain, *vulkanRenderPass);
+
+	vulkanRenderer = std::make_unique<VulkanRenderer>(vulkanDevice, *vulkanSwapChain, vulkanWindow);
+
+	vulkanUI = std::make_unique<VulkanUI>(vulkanDevice, *vulkanRenderPass, *vulkanSwapChain, vulkanWindow.getGLFWwindow());
+
+	camera = std::make_unique<FlyCamera>(glm::vec3(0.0f, 0.0f, 2.5f));
+
+	createTextureImage();
+	createTextureSampler();
+
+	createDescriptorPool();
+
+	createComputeDescriptorSetLayout();
+	createComputeDescriptorSets();
+
+	vulkanComputePipeline = std::make_unique<VulkanComputePipeline>(
+		vulkanDevice,
+		"shaders/pathtrace.comp.spv",
+		computeDescriptorSetLayout,
+		sizeof(WindowingPushConstant)
+	);
+
+}
+
+DicomEngine::~DicomEngine() noexcept {
+
+	vkDeviceWaitIdle(vulkanDevice.getDevice());
+
+	if (d_denoiserOutput) {
+		cudaFree(reinterpret_cast<void*>(d_denoiserOutput));
+		d_denoiserOutput = 0;
+	}
+	if (d_denoiserPrevOutput) {
+		cudaFree(reinterpret_cast<void*>(d_denoiserPrevOutput));
+		d_denoiserPrevOutput = 0;
+	}
+
+	if (cudaExtMemInput) {
+		cudaDestroyExternalMemory(cudaExtMemInput);
+		cudaExtMemInput = nullptr;
+	}
+	if (cudaExtMemNormal) {
+		cudaDestroyExternalMemory(cudaExtMemNormal);
+		cudaExtMemNormal = nullptr;
+	}
+	if (cudaExtMemFlow) {
+		cudaDestroyExternalMemory(cudaExtMemFlow);
+		cudaExtMemFlow = nullptr;
+	}
+
+	if (textureSampler != VK_NULL_HANDLE) {
+		vkDestroySampler(vulkanDevice.getDevice(), textureSampler, nullptr);
+	}
+	
+	if (computeDescriptorSetLayout != VK_NULL_HANDLE) {
+		vkDestroyDescriptorSetLayout(vulkanDevice.getDevice(), computeDescriptorSetLayout, nullptr);
+		computeDescriptorSetLayout = VK_NULL_HANDLE;
+	}
+
+	if (descriptorPool != VK_NULL_HANDLE) {
+		vkDestroyDescriptorPool(vulkanDevice.getDevice(), descriptorPool, nullptr);
+	}
+
+}
+
+void DicomEngine::run() {
+	std::cout << "Engine initialized successfully!\n";
+
+	while (!vulkanWindow.shouldClose()) {
+		vulkanWindow.pollEvents();
+
+		float currentTime = static_cast<float>(glfwGetTime());
+		deltaTime = currentTime - lastFrame;
+		lastFrame = currentTime;
+		bool isMoving = (glfwGetMouseButton(vulkanWindow.getGLFWwindow(), GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS);
+
+		if (glfwGetMouseButton(vulkanWindow.getGLFWwindow(), GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS) {
+			camera->update(inputManager, deltaTime);
+		}
+
+		auto commandBuffer = vulkanRenderer->beginFrame();
+		if (commandBuffer != VK_NULL_HANDLE) {
+			VkExtent2D extent = vulkanSwapChain->getExtent();
+			float aspectRatio = static_cast<float>(extent.width) / static_cast<float>(extent.height);
+			glm::mat4 proj = glm::perspective(glm::radians(45.0f), aspectRatio, 0.1f, 100.0f);
+			proj[1][1] *= -1.0f;
+
+			glm::mat4 view = camera->getViewMatrix();
+
+			if (view != prevViewMatrix) {
+				frameIndex = 0;
+				prevViewMatrix = view;
+			} else {
+				frameIndex++;
+			}
+
+			glm::mat4 viewProj = proj * view;
+			glm::mat4 invViewProj = glm::inverse(viewProj);
+
+			pushConstants.invViewProj = invViewProj;
+			pushConstants.prevViewProj = prevViewProjMatrix;
+			pushConstants.cameraPos = glm::vec4(camera->getPosition(), 1.0f);
+			pushConstants.time = currentTime;
+			pushConstants.frameIndex = frameIndex;
+			pushConstants.renderMode = isMoving ? 6 : 1;
+
+			//// Compute pass
+			vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, vulkanComputePipeline->getPipeline());
+
+			vkCmdBindDescriptorSets(
+				commandBuffer,
+				VK_PIPELINE_BIND_POINT_COMPUTE,
+				vulkanComputePipeline->getPipelineLayout(),
+				0, 1, &computeDescriptorSet,
+				0, nullptr
+			);
+
+			vkCmdPushConstants(
+				commandBuffer,
+				vulkanComputePipeline->getPipelineLayout(),
+				VK_SHADER_STAGE_COMPUTE_BIT,
+				0, sizeof(WindowingPushConstant),
+				&pushConstants
+			);
+
+			uint32_t groupX = (extent.width + 15) / 16;
+			uint32_t groupY = (extent.height + 15) / 16;
+			vkCmdDispatch(commandBuffer, groupX, groupY, 1);
+
+			//
+			vkEndCommandBuffer(commandBuffer);
+			////////////////////////////////////////////////// OPTIX
+			/// TODO try to get rid of waitIdle(), (cudaSynchronize(0)) ----> switch to cudaexternalsemaphorewaitparams (async for cpu)
+
+			VkSubmitInfo computeSubmitInfo{};
+			computeSubmitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+			computeSubmitInfo.commandBufferCount = 1;
+			computeSubmitInfo.pCommandBuffers = &commandBuffer;
+
+			vkQueueSubmit(vulkanDevice.getGraphicsQueue(), 1, &computeSubmitInfo, VK_NULL_HANDLE);
+
+			
+			vkQueueWaitIdle(vulkanDevice.getGraphicsQueue());
+
+			size_t imageSizeBytes = extent.width * extent.height * 4 * sizeof(float);
+			bool resetHistory = (frameIndex == 0);
+			denoiser.denoise(
+				d_denoiserInput,
+				d_denoiserOutput,
+				d_denoiserNormal,
+				d_denoiserFlow,
+				d_denoiserPrevOutput,
+				resetHistory
+			);
+
+			
+			
+			cudaMemcpyAsync(
+				reinterpret_cast<void*>(d_denoiserInput),
+				reinterpret_cast<void*>(d_denoiserOutput),
+				imageSizeBytes,
+				cudaMemcpyDeviceToDevice,
+				0
+			);
+
+			cudaMemcpyAsync(
+				reinterpret_cast<void*>(d_denoiserPrevOutput),
+				reinterpret_cast<void*>(d_denoiserOutput),
+				imageSizeBytes,
+				cudaMemcpyDeviceToDevice,
+				0
+			);
+
+
+			cudaStreamSynchronize(0);
+			prevViewProjMatrix = viewProj;
+			///////////////////////////
+
+			VkCommandBufferBeginInfo beginInfo{};
+			beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+			beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+			vkBeginCommandBuffer(commandBuffer, &beginInfo);
+			//
+
+			VkImage currentSwapImage = vulkanSwapChain->getImages()[vulkanRenderer->getCurrentImageIndex()];
+
+			VkImageMemoryBarrier barriers[2]{};
+
+			// computeOutputImage: GENERAL -> TRANSFER_SRC_OPTIMAL
+			barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			barriers[0].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+			barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+			barriers[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barriers[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barriers[0].image = computeOutputImage->getImage();
+			barriers[0].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+			barriers[0].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+			barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+
+			// swapChainImage: UNDEFINED -> TRANSFER_DST_OPTIMAL
+			barriers[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			barriers[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+			barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+			barriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barriers[1].image = currentSwapImage;
+			barriers[1].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+			barriers[1].srcAccessMask = 0;
+			barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+
+			vkCmdPipelineBarrier(
+				commandBuffer,
+				VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+				VK_PIPELINE_STAGE_TRANSFER_BIT,
+				0,
+				0, nullptr,
+				0, nullptr,
+				2, barriers
+			);
+
+			////
+			VkImageBlit blitRegion{};
+			blitRegion.srcOffsets[0] = { 0, 0, 0 };
+			blitRegion.srcOffsets[1] = { static_cast<int32_t>(extent.width), static_cast<int32_t>(extent.height), 1 };
+			blitRegion.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+
+			blitRegion.dstOffsets[0] = { 0, 0, 0 };
+			blitRegion.dstOffsets[1] = { static_cast<int32_t>(extent.width), static_cast<int32_t>(extent.height), 1 };
+			blitRegion.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+
+			vkCmdBlitImage(
+				commandBuffer,
+				computeOutputImage->getImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+				currentSwapImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+				1, &blitRegion,
+				VK_FILTER_NEAREST
+			);
+
+
+
+			///// 
+			barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+			barriers[0].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+			barriers[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+			barriers[0].dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+
+			barriers[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+			barriers[1].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+			barriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+			barriers[1].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
+
+			vkCmdPipelineBarrier(
+				commandBuffer,
+				VK_PIPELINE_STAGE_TRANSFER_BIT,
+				VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+				0,
+				0, nullptr,
+				0, nullptr,
+				2, barriers
+			);
+
+			vulkanRenderer->beginSwapChainRenderPass(commandBuffer, *vulkanRenderPass, *vulkanFramebuffers);
+
+			if (vulkanUI) {
+				vulkanUI->beginFrame();
+				vulkanUI->renderControls(pushConstants, frameIndex);
+				vulkanUI->endFrame(commandBuffer);
+			}
+
+			vulkanRenderer->endSwapChainRenderPass(commandBuffer);
+
+			vulkanRenderer->endFrame();
+		}
+
+		inputManager.update();
+	}
+
+	vkDeviceWaitIdle(vulkanDevice.getDevice());
+	std::cout << "Window closed, closing engine \n";
+}
+
+/*
+void DicomEngine::createVertexBuffers() {
+	VkDeviceSize bufferSize = sizeof(quadVertices[0]) * quadVertices.size();
+
+	vertexBuffer = std::make_unique<VulkanBuffer>(vulkanDevice, bufferSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+		VMA_MEMORY_USAGE_CPU_TO_GPU);
+
+	vertexBuffer->writeToBuffer(quadVertices.data(), bufferSize);
+}
+
+void DicomEngine::createIndexBuffers() {
+	VkDeviceSize bufferSize = sizeof(quadIndices[0]) * quadIndices.size();
+
+	indexBuffer = std::make_unique<VulkanBuffer>(
+		vulkanDevice,
+		bufferSize,
+		VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+		VMA_MEMORY_USAGE_CPU_TO_GPU
+	);
+
+	indexBuffer->writeToBuffer(quadIndices.data(), bufferSize);
+}
+
+
+*/
+
+void DicomEngine::createTextureImage() {
+	DicomLoader::VolumeData volume;
+
+	//D:\Dicom\spine_mets_ct_seg\13697\59962\35784
+
+	//D:\Dicom\acrin_nsclc_fdg_pet\ACRIN-NSCLC-FDG-PET-188\79674\30498
+
+	//D:/Dicom/spine_mets_ct_seg/13697/59962/35784
+	// D:/Dicom/acrin_nsclc_fdg_pet/ACRIN-NSCLC-FDG-PET-188/79674/30498
+	// 
+	// 
+	//D:/Dicom/eay131/EAY131-2921887/78798/72154
+	//D:/Dicom/cptac_luad/C3N - 02948/94020/78715
+	//D:/Dicom/varepop_apollo/AP-26JK/94774/82144
+	//D:/Dicom/anti_pd_1_lung/PD-1-Lung-00020/02707/53014
+	//D:/Dicom/cc_tumor_heterogeneity/CCTH-B08/97023/84193
+
+
+	if (!DicomLoader::LoadDirectory("D:/Dicom/cptac_stad/C3L-06423/2012-04-06-42581/7-Body 1.0 CE  1.0 abdomen CE-25512", volume)) {
+		throw std::runtime_error("Failed to load DICOM file!");
+	}
+
+	VkDeviceSize imageSize = volume.pixelData.size();
+
+	pushConstants.windowCenter = -600.0f;
+	pushConstants.windowWidth = 1500.0f;
+	pushConstants.rescaleSlope = volume.rescaleSlope;
+	pushConstants.rescaleIntercept = volume.rescaleIntercept;
+
+	float sizeX = volume.width * static_cast<float>(volume.spacingX);
+	float sizeY = volume.height * static_cast<float>(volume.spacingY);
+	float sizeZ = volume.depth * static_cast<float>(volume.spacingZ);
+
+	float maxSize = std::max({ sizeX, sizeY, sizeZ });
+
+	sizeX = sizeX / maxSize;
+	sizeY = sizeY / maxSize;
+	sizeZ = sizeZ / maxSize;
+
+	pushConstants.volumeScale = glm::vec4(sizeX, sizeY, sizeZ, 1.0f);
+
+	//std::cout << "DICOM Info:"
+	//	<< " Slope: " << volume.rescaleSlope
+	//	<< " Intercept: " << volume.rescaleIntercept << "\n";
+
+	//const uint16_t* p16 = reinterpret_cast<const uint16_t*>(volume.pixelData.data());
+	//std::cout << "Sample raw pixels: "
+	//	<< p16[0] << ", " << p16[256 * 512 + 256] << "\n";
+
+	VulkanBuffer stagingBuffer(
+		vulkanDevice,
+		imageSize,
+		VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+		VMA_MEMORY_USAGE_CPU_TO_GPU
+	);
+
+	stagingBuffer.writeToBuffer(volume.pixelData.data(), imageSize);
+
+	dicomImage = std::make_unique<VulkanImage>(
+		vulkanDevice,
+		volume.width,
+		volume.height,
+		VK_FORMAT_R16_UNORM,
+		VK_IMAGE_TILING_OPTIMAL,
+		VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+		VMA_MEMORY_USAGE_GPU_ONLY,
+		VK_IMAGE_ASPECT_COLOR_BIT,
+		volume.depth
+	);
+
+	dicomImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+	dicomImage->copyFromBuffer(stagingBuffer.getBuffer());
+	dicomImage->transitionLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+	auto extent = vulkanSwapChain->getExtent();
+	/// optix need tiling linear but crashes cache hit todo find solution
+	computeOutputImage = std::make_unique<VulkanImage>(
+		vulkanDevice,
+		extent.width,
+		extent.height,
+		VK_FORMAT_R32G32B32A32_SFLOAT,
+		VK_IMAGE_TILING_LINEAR,
+		VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+		VMA_MEMORY_USAGE_GPU_ONLY,
+		VK_IMAGE_ASPECT_COLOR_BIT,
+		1,
+		true // isExportable
+	);
+
+	computeOutputImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+
+	normalImage = std::make_unique<VulkanImage>(
+		vulkanDevice,
+		extent.width,
+		extent.height,
+		VK_FORMAT_R32G32B32A32_SFLOAT,
+		VK_IMAGE_TILING_LINEAR,
+		VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+		VMA_MEMORY_USAGE_GPU_ONLY,
+		VK_IMAGE_ASPECT_COLOR_BIT,
+		1,
+		true // isExportable
+	);
+
+	normalImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+
+	////
+
+
+
+	accumulationImage = std::make_unique<VulkanImage>(
+		vulkanDevice,
+		extent.width,
+		extent.height,
+		VK_FORMAT_R32G32B32A32_SFLOAT,
+		VK_IMAGE_TILING_OPTIMAL,
+		VK_IMAGE_USAGE_STORAGE_BIT,
+		VMA_MEMORY_USAGE_GPU_ONLY,
+		VK_IMAGE_ASPECT_COLOR_BIT,
+		1
+	);
+
+	accumulationImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+
+	/////
+
+	flowImage = std::make_unique<VulkanImage>(
+		vulkanDevice,
+		extent.width,
+		extent.height,
+		VK_FORMAT_R16G16_SFLOAT,
+		VK_IMAGE_TILING_LINEAR,
+		VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+		VMA_MEMORY_USAGE_GPU_ONLY,
+		VK_IMAGE_ASPECT_COLOR_BIT,
+		1,
+		true // isExportable
+	);
+
+	flowImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+
+	/// optix initialization
+
+	denoiser.init(extent.width, extent.height);
+	size_t imageSizeBytes = extent.width * extent.height * 4 * sizeof(float);
+	size_t flowSizeBytes = extent.width * extent.height * 2 * sizeof(uint16_t);
+
+	/// output image compute
+	cudaExternalMemoryHandleDesc memDesc{};
+	memDesc.type = cudaExternalMemoryHandleTypeOpaqueWin32;
+	memDesc.handle.win32.handle = computeOutputImage->getWin32Handle();
+	memDesc.size = imageSizeBytes;
+
+	cudaImportExternalMemory(&cudaExtMemInput, &memDesc);
+	///
+
+	cudaExternalMemoryBufferDesc bufferDesc{};
+	bufferDesc.offset = 0;
+	bufferDesc.size = imageSizeBytes;
+	bufferDesc.flags = 0;
+
+	void* devPtr = nullptr;
+	cudaExternalMemoryGetMappedBuffer(&devPtr, cudaExtMemInput, &bufferDesc);
+	d_denoiserInput = reinterpret_cast<CUdeviceptr>(devPtr);
+
+	cudaMalloc(reinterpret_cast<void**>(&d_denoiserOutput), imageSizeBytes);
+	// //
+	cudaExternalMemoryHandleDesc normalMemDesc{};
+	normalMemDesc.type = cudaExternalMemoryHandleTypeOpaqueWin32;
+	normalMemDesc.handle.win32.handle = normalImage->getWin32Handle();
+	normalMemDesc.size = imageSizeBytes;
+
+	cudaImportExternalMemory(&cudaExtMemNormal, &normalMemDesc);
+
+	cudaExternalMemoryBufferDesc normalBufferDesc{};
+	normalBufferDesc.offset = 0;
+	normalBufferDesc.size = imageSizeBytes;
+	normalBufferDesc.flags = 0;
+
+	void* devPtrNormal = nullptr;
+	cudaExternalMemoryGetMappedBuffer(&devPtrNormal, cudaExtMemNormal, &normalBufferDesc);
+	d_denoiserNormal = reinterpret_cast<CUdeviceptr>(devPtrNormal);
+
+	/// flow image
+	cudaExternalMemoryHandleDesc flowMemDesc{};
+	flowMemDesc.type = cudaExternalMemoryHandleTypeOpaqueWin32;
+	flowMemDesc.handle.win32.handle = flowImage->getWin32Handle();
+	flowMemDesc.size = flowSizeBytes;
+	cudaImportExternalMemory(&cudaExtMemFlow, &flowMemDesc);
+
+	cudaExternalMemoryBufferDesc flowBufferDesc{};
+	flowBufferDesc.offset = 0;
+	flowBufferDesc.size = flowSizeBytes;
+	flowBufferDesc.flags = 0;
+	void* devPtrFlow = nullptr;
+	cudaExternalMemoryGetMappedBuffer(&devPtrFlow, cudaExtMemFlow, &flowBufferDesc);
+	d_denoiserFlow = reinterpret_cast<CUdeviceptr>(devPtrFlow);
+
+
+	cudaMalloc(reinterpret_cast<void**>(&d_denoiserPrevOutput), imageSizeBytes);
+	cudaMemset(reinterpret_cast<void*>(d_denoiserPrevOutput), 0, imageSizeBytes);
+}
+
+void DicomEngine::createTextureSampler() {
+	VkSamplerCreateInfo samplerInfo{};
+	samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+	samplerInfo.magFilter = VK_FILTER_LINEAR;
+	samplerInfo.minFilter = VK_FILTER_LINEAR;
+	samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerInfo.anisotropyEnable = VK_FALSE;
+	samplerInfo.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
+	samplerInfo.unnormalizedCoordinates = VK_FALSE;
+	samplerInfo.compareEnable = VK_FALSE;
+	samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+
+	if (vkCreateSampler(vulkanDevice.getDevice(), &samplerInfo, nullptr, &textureSampler) != VK_SUCCESS) {
+		throw std::runtime_error("failed to create texture sampler!");
+	}
+}
+
+void DicomEngine::createDescriptorPool() {
+	std::array<VkDescriptorPoolSize, 2> poolSizes{};
+
+	poolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	poolSizes[0].descriptorCount = 10; // more than need but no headache
+
+	poolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	poolSizes[1].descriptorCount = 10;
+
+	VkDescriptorPoolCreateInfo poolInfo{};
+	poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+	poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
+	poolInfo.pPoolSizes = poolSizes.data();
+	poolInfo.maxSets = 10;
+
+	if (vkCreateDescriptorPool(vulkanDevice.getDevice(), &poolInfo, nullptr, &descriptorPool) != VK_SUCCESS) {
+		throw std::runtime_error("failed to create descriptor pool!");
+	}
+}
+/*
+void DicomEngine::createDescriptorSets() {
+	VkDescriptorSetLayout layout = vulkanPipeline->getDescriptorSetLayout();
+
+	VkDescriptorSetAllocateInfo allocInfo{};
+	allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+	allocInfo.descriptorPool = descriptorPool;
+	allocInfo.descriptorSetCount = 1;
+	allocInfo.pSetLayouts = &layout;
+
+	if (vkAllocateDescriptorSets(vulkanDevice.getDevice(), &allocInfo, &descriptorSet) != VK_SUCCESS) {
+		throw std::runtime_error("failed to allocate descriptor set!");
+	}
+
+	VkDescriptorImageInfo imageInfo{};
+	imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	imageInfo.imageView = dicomImage->getImageView();
+	imageInfo.sampler = textureSampler;
+
+	VkWriteDescriptorSet descriptorWrite{};
+	descriptorWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	descriptorWrite.dstSet = descriptorSet;
+	descriptorWrite.dstBinding = 0;
+	descriptorWrite.dstArrayElement = 0;
+	descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	descriptorWrite.descriptorCount = 1;
+	descriptorWrite.pImageInfo = &imageInfo;
+
+	vkUpdateDescriptorSets(vulkanDevice.getDevice(), 1, &descriptorWrite, 0, nullptr);
+}
+*/
+
+void DicomEngine::createComputeDescriptorSetLayout() {
+
+	VkDescriptorSetLayoutBinding storageImageBinding{};
+	storageImageBinding.binding = 0;
+	storageImageBinding.descriptorCount = 1;
+	storageImageBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	storageImageBinding.pImmutableSamplers = nullptr;
+	storageImageBinding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+	VkDescriptorSetLayoutBinding volumeSamplerBinding{};
+	volumeSamplerBinding.binding = 1;
+	volumeSamplerBinding.descriptorCount = 1;
+	volumeSamplerBinding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	volumeSamplerBinding.pImmutableSamplers = nullptr;
+	volumeSamplerBinding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+	std::array<VkDescriptorSetLayoutBinding, 5> bindings{};
+
+	bindings[0].binding = 0;
+	bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	bindings[0].descriptorCount = 1;
+	bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+	bindings[1].binding = 1;
+	bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	bindings[1].descriptorCount = 1;
+	bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+	bindings[2].binding = 2;
+	bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	bindings[2].descriptorCount = 1;
+	bindings[2].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+	bindings[3].binding = 3;
+	bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	bindings[3].descriptorCount = 1;
+	bindings[3].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+	bindings[4].binding = 4;
+	bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	bindings[4].descriptorCount = 1;
+	bindings[4].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+	VkDescriptorSetLayoutCreateInfo layoutInfo{};
+	layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+	layoutInfo.bindingCount = static_cast<uint32_t>(bindings.size());
+	layoutInfo.pBindings = bindings.data();
+
+	if (vkCreateDescriptorSetLayout(vulkanDevice.getDevice(), &layoutInfo, nullptr, &computeDescriptorSetLayout) != VK_SUCCESS) {
+		throw std::runtime_error("failed to create compute descriptor set layout!");
+	}
+
+
+}
+
+void DicomEngine::createComputeDescriptorSets() {
+	VkDescriptorSetAllocateInfo allocInfo{};
+	allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+	allocInfo.descriptorPool = descriptorPool;
+	allocInfo.descriptorSetCount = 1;
+	allocInfo.pSetLayouts = &computeDescriptorSetLayout;
+
+	if (vkAllocateDescriptorSets(vulkanDevice.getDevice(), &allocInfo, &computeDescriptorSet) != VK_SUCCESS) {
+		throw std::runtime_error("failed to allocate compute descriptor set!");
+	}
+
+
+	VkDescriptorImageInfo storageImageInfo{};
+	storageImageInfo.imageView = computeOutputImage->getImageView();
+	storageImageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+
+	VkDescriptorImageInfo volumeInfo{};
+	volumeInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	volumeInfo.imageView = dicomImage->getImageView();
+	volumeInfo.sampler = textureSampler;
+
+	VkDescriptorImageInfo accumImageInfo{};
+	accumImageInfo.imageView = accumulationImage->getImageView();
+	accumImageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+	VkDescriptorImageInfo normalImageInfo{};
+	normalImageInfo.imageView = normalImage->getImageView();
+	normalImageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+	VkDescriptorImageInfo flowImageInfo{};
+	flowImageInfo.imageView = flowImage->getImageView();
+	flowImageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+	std::array<VkWriteDescriptorSet, 5> descriptorWrites{};
+
+
+	descriptorWrites[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	descriptorWrites[0].dstSet = computeDescriptorSet;
+	descriptorWrites[0].dstBinding = 0;
+	descriptorWrites[0].dstArrayElement = 0;
+	descriptorWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	descriptorWrites[0].descriptorCount = 1;
+	descriptorWrites[0].pImageInfo = &storageImageInfo;
+
+
+	descriptorWrites[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	descriptorWrites[1].dstSet = computeDescriptorSet;
+	descriptorWrites[1].dstBinding = 1;
+	descriptorWrites[1].dstArrayElement = 0;
+	descriptorWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	descriptorWrites[1].descriptorCount = 1;
+	descriptorWrites[1].pImageInfo = &volumeInfo;
+
+	descriptorWrites[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	descriptorWrites[2].dstSet = computeDescriptorSet;
+	descriptorWrites[2].dstBinding = 2;
+	descriptorWrites[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	descriptorWrites[2].descriptorCount = 1;
+	descriptorWrites[2].pImageInfo = &accumImageInfo;
+
+	descriptorWrites[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	descriptorWrites[3].dstSet = computeDescriptorSet;
+	descriptorWrites[3].dstBinding = 3;
+	descriptorWrites[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	descriptorWrites[3].descriptorCount = 1;
+	descriptorWrites[3].pImageInfo = &normalImageInfo;
+
+	descriptorWrites[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	descriptorWrites[4].dstSet = computeDescriptorSet;
+	descriptorWrites[4].dstBinding = 4;
+	descriptorWrites[4].dstArrayElement = 0;
+	descriptorWrites[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	descriptorWrites[4].descriptorCount = 1;
+	descriptorWrites[4].pImageInfo = &flowImageInfo;
+
+
+	vkUpdateDescriptorSets(
+		vulkanDevice.getDevice(),
+		static_cast<uint32_t>(descriptorWrites.size()),
+		descriptorWrites.data(),
+		0,
+		nullptr
+	);
+}

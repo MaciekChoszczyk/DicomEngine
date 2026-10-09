@@ -1,0 +1,29 @@
+#pragma once 
+#include <string>
+#include <vector>
+#include <cstdint>
+
+class DicomLoader {
+public:
+
+	struct VolumeData {
+		uint32_t width = 0;
+		uint32_t height = 0;
+		uint32_t depth = 1;
+
+		std::vector<uint8_t> pixelData;
+
+		// do Housfielda
+		double rescaleSlope = 1.0;
+		double rescaleIntercept = 0.0;
+
+		double spacingX = 1.0;
+		double spacingY = 1.0;
+		double spacingZ = 1.0;
+
+	};
+
+	static bool LoadFile(const std::string& filePath, VolumeData& outVolume);
+	
+	static bool LoadDirectory(const std::string& directoryPath, VolumeData& outVolume);
+};

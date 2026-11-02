@@ -169,7 +169,15 @@ void VulkanImage::transitionLayout(VkImageLayout oldLayout, VkImageLayout newLay
 		sourceStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
 		destinationStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
 
-	} else {
+	} else if (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED &&
+         newLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+
+        barrier.srcAccessMask = 0;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+
+        sourceStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        destinationStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    } else {
 		throw std::invalid_argument("Unsupported layout transition!");
 	}
 

@@ -25,6 +25,9 @@ set(SHADERS
     "shaders/MIP.frag"
     "shaders/dvr.frag"
     "shaders/pathtrace.comp"
+    "shaders/MIP.comp"
+    "shaders/DVR.comp"
+    "shaders/P.comp"
 )
 
 set(SPV_SHADERS "")
@@ -78,7 +81,16 @@ add_executable(DicomEngine
     "VulkanComputePipeline.cpp"
     "VulkanUI.h"
     "VulkanUI.cpp"
- "denoiser/OptixDenoiserWrapper.h" "denoiser/OptixDenoiserWrapper.cpp")
+    "denoiser/OptixDenoiserWrapper.h"
+    "denoiser/OptixDenoiserWrapper.cpp"
+    "pipelines/IVolumePipeline.h"
+    "pipelines/MipPipeline.h"
+    "pipelines/MipPipeline.cpp"
+    "pipelines/DvrPipeline.h"
+    "pipelines/DvrPipeline.cpp"
+    "pipelines/PathTraceRawPipeline.h"
+    "pipelines/PathTraceRawPipeline.cpp"
+)
 
 add_custom_command(TARGET DicomEngine POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory

@@ -1,6 +1,8 @@
 ﻿#include "DicomEngine.h"
 #include <iostream>
 
+
+
 DicomEngine::DicomEngine()
 	: vulkanWindow(1920, 1080, "DicomEngine"),
 	vulkanDevice(vulkanWindow) {
@@ -22,16 +24,37 @@ DicomEngine::DicomEngine()
 	createTextureImage();
 	createTextureSampler();
 
-	createDescriptorPool();
+	//<>
+	//createDescriptorPool();
 
-	createComputeDescriptorSetLayout();
-	createComputeDescriptorSets();
+	//createComputeDescriptorSetLayout();
+	//createComputeDescriptorSets();
+	//<>
+	// 
+	// <>
+	//vulkanComputePipeline = std::make_unique<VulkanComputePipeline>(
+	//	vulkanDevice,
+	//	"shaders/pathtrace.comp.spv",
+	//	computeDescriptorSetLayout,
+	//	sizeof(WindowingPushConstant)
+	//);
+	//<>
 
-	vulkanComputePipeline = std::make_unique<VulkanComputePipeline>(
-		vulkanDevice,
-		"shaders/pathtrace.comp.spv",
-		computeDescriptorSetLayout,
-		sizeof(WindowingPushConstant)
+	volumePipelines.resize(static_cast<size_t>(RenderMode::Count));
+
+	volumePipelines[static_cast<size_t>(RenderMode::Mip)] = std::make_unique<MipPipeline>(
+		vulkanDevice, dicomImage->getImageView(), textureSampler,
+		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
+	);
+
+	volumePipelines[static_cast<size_t>(RenderMode::Dvr)] = std::make_unique<DvrPipeline>(
+		vulkanDevice, dicomImage->getImageView(), textureSampler,
+		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
+	);
+
+	volumePipelines[static_cast<size_t>(RenderMode::PathTrace)] = std::make_unique<PathTraceRawPipeline>(
+		vulkanDevice, dicomImage->getImageView(), textureSampler,
+		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
 	);
 
 }
@@ -40,40 +63,40 @@ DicomEngine::~DicomEngine() noexcept {
 
 	vkDeviceWaitIdle(vulkanDevice.getDevice());
 
-	if (d_denoiserOutput) {
-		cudaFree(reinterpret_cast<void*>(d_denoiserOutput));
-		d_denoiserOutput = 0;
-	}
-	if (d_denoiserPrevOutput) {
-		cudaFree(reinterpret_cast<void*>(d_denoiserPrevOutput));
-		d_denoiserPrevOutput = 0;
-	}
+	//if (d_denoiserOutput) {
+	//	cudaFree(reinterpret_cast<void*>(d_denoiserOutput));
+	//	d_denoiserOutput = 0;
+	//}
+	//if (d_denoiserPrevOutput) {
+	//	cudaFree(reinterpret_cast<void*>(d_denoiserPrevOutput));
+	//	d_denoiserPrevOutput = 0;
+	//}
 
-	if (cudaExtMemInput) {
-		cudaDestroyExternalMemory(cudaExtMemInput);
-		cudaExtMemInput = nullptr;
-	}
-	if (cudaExtMemNormal) {
-		cudaDestroyExternalMemory(cudaExtMemNormal);
-		cudaExtMemNormal = nullptr;
-	}
-	if (cudaExtMemFlow) {
-		cudaDestroyExternalMemory(cudaExtMemFlow);
-		cudaExtMemFlow = nullptr;
-	}
+	//if (cudaExtMemInput) {
+	//	cudaDestroyExternalMemory(cudaExtMemInput);
+	//	cudaExtMemInput = nullptr;
+	//}
+	//if (cudaExtMemNormal) {
+	//	cudaDestroyExternalMemory(cudaExtMemNormal);
+	//	cudaExtMemNormal = nullptr;
+	//}
+	//if (cudaExtMemFlow) {
+	//	cudaDestroyExternalMemory(cudaExtMemFlow);
+	//	cudaExtMemFlow = nullptr;
+	//}
 
 	if (textureSampler != VK_NULL_HANDLE) {
 		vkDestroySampler(vulkanDevice.getDevice(), textureSampler, nullptr);
 	}
 	
-	if (computeDescriptorSetLayout != VK_NULL_HANDLE) {
-		vkDestroyDescriptorSetLayout(vulkanDevice.getDevice(), computeDescriptorSetLayout, nullptr);
-		computeDescriptorSetLayout = VK_NULL_HANDLE;
-	}
+	//if (computeDescriptorSetLayout != VK_NULL_HANDLE) {
+	//	vkDestroyDescriptorSetLayout(vulkanDevice.getDevice(), computeDescriptorSetLayout, nullptr);
+	//	computeDescriptorSetLayout = VK_NULL_HANDLE;
+	//}
 
-	if (descriptorPool != VK_NULL_HANDLE) {
-		vkDestroyDescriptorPool(vulkanDevice.getDevice(), descriptorPool, nullptr);
-	}
+	//if (descriptorPool != VK_NULL_HANDLE) {
+	//	vkDestroyDescriptorPool(vulkanDevice.getDevice(), descriptorPool, nullptr);
+	//}
 
 }
 
@@ -91,6 +114,21 @@ void DicomEngine::run() {
 		if (glfwGetMouseButton(vulkanWindow.getGLFWwindow(), GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS) {
 			camera->update(inputManager, deltaTime);
 		}
+
+		if (inputManager.isKeyPressed(GLFW_KEY_1)) {
+			currentRenderMode = RenderMode::PathTrace;
+			frameIndex = 0; 
+		}
+
+		if (inputManager.isKeyPressed(GLFW_KEY_2)) {
+			currentRenderMode = RenderMode::Dvr;
+		}
+
+		if (inputManager.isKeyPressed(GLFW_KEY_3)) {
+			currentRenderMode = RenderMode::Mip;
+		}
+
+		auto& activePipeline = volumePipelines[static_cast<size_t>(currentRenderMode)];
 
 		auto commandBuffer = vulkanRenderer->beginFrame();
 		if (commandBuffer != VK_NULL_HANDLE) {
@@ -118,121 +156,110 @@ void DicomEngine::run() {
 			pushConstants.frameIndex = frameIndex;
 			pushConstants.renderMode = isMoving ? 6 : 1;
 
-			//// Compute pass
-			vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, vulkanComputePipeline->getPipeline());
+			activePipeline->recordCompute(commandBuffer, pushConstants);
+			//dvrPipeline->recordCompute(commandBuffer, pushConstants);
 
-			vkCmdBindDescriptorSets(
-				commandBuffer,
-				VK_PIPELINE_BIND_POINT_COMPUTE,
-				vulkanComputePipeline->getPipelineLayout(),
-				0, 1, &computeDescriptorSet,
-				0, nullptr
-			);
+			//// Compute pass <>
+			//vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, vulkanComputePipeline->getPipeline());
 
-			vkCmdPushConstants(
-				commandBuffer,
-				vulkanComputePipeline->getPipelineLayout(),
-				VK_SHADER_STAGE_COMPUTE_BIT,
-				0, sizeof(WindowingPushConstant),
-				&pushConstants
-			);
+			//vkCmdBindDescriptorSets(
+			//	commandBuffer,
+			//	VK_PIPELINE_BIND_POINT_COMPUTE,
+			//	vulkanComputePipeline->getPipelineLayout(),
+			//	0, 1, &computeDescriptorSet,
+			//	0, nullptr
+			//);
 
-			uint32_t groupX = (extent.width + 15) / 16;
-			uint32_t groupY = (extent.height + 15) / 16;
-			vkCmdDispatch(commandBuffer, groupX, groupY, 1);
+			//vkCmdPushConstants(
+			//	commandBuffer,
+			//	vulkanComputePipeline->getPipelineLayout(),
+			//	VK_SHADER_STAGE_COMPUTE_BIT,
+			//	0, sizeof(WindowingPushConstant),
+			//	&pushConstants
+			//);
+
+			//uint32_t groupX = (extent.width + 15) / 16;
+			//uint32_t groupY = (extent.height + 15) / 16;
+			//vkCmdDispatch(commandBuffer, groupX, groupY, 1);
+
+			////
+			//vkEndCommandBuffer(commandBuffer);
+			//////////////////////////////////////////////////// OPTIX
+			///// TODO try to get rid of waitIdle(), (cudaSynchronize(0)) ----> switch to cudaexternalsemaphorewaitparams (async for cpu)
+
+			//VkSubmitInfo computeSubmitInfo{};
+			//computeSubmitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+			//computeSubmitInfo.commandBufferCount = 1;
+			//computeSubmitInfo.pCommandBuffers = &commandBuffer;
+
+			//vkQueueSubmit(vulkanDevice.getGraphicsQueue(), 1, &computeSubmitInfo, VK_NULL_HANDLE);
 
 			//
-			vkEndCommandBuffer(commandBuffer);
-			////////////////////////////////////////////////// OPTIX
-			/// TODO try to get rid of waitIdle(), (cudaSynchronize(0)) ----> switch to cudaexternalsemaphorewaitparams (async for cpu)
+			//vkQueueWaitIdle(vulkanDevice.getGraphicsQueue());
 
-			VkSubmitInfo computeSubmitInfo{};
-			computeSubmitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-			computeSubmitInfo.commandBufferCount = 1;
-			computeSubmitInfo.pCommandBuffers = &commandBuffer;
+			//size_t imageSizeBytes = extent.width * extent.height * 4 * sizeof(float);
+			//bool resetHistory = (frameIndex == 0);
+			//denoiser.denoise(
+			//	d_denoiserInput,
+			//	d_denoiserOutput,
+			//	d_denoiserNormal,
+			//	d_denoiserFlow,
+			//	d_denoiserPrevOutput,
+			//	resetHistory
+			//);
 
-			vkQueueSubmit(vulkanDevice.getGraphicsQueue(), 1, &computeSubmitInfo, VK_NULL_HANDLE);
-
-			
-			vkQueueWaitIdle(vulkanDevice.getGraphicsQueue());
-
-			size_t imageSizeBytes = extent.width * extent.height * 4 * sizeof(float);
-			bool resetHistory = (frameIndex == 0);
-			denoiser.denoise(
-				d_denoiserInput,
-				d_denoiserOutput,
-				d_denoiserNormal,
-				d_denoiserFlow,
-				d_denoiserPrevOutput,
-				resetHistory
-			);
-
-			
-			
-			cudaMemcpyAsync(
-				reinterpret_cast<void*>(d_denoiserInput),
-				reinterpret_cast<void*>(d_denoiserOutput),
-				imageSizeBytes,
-				cudaMemcpyDeviceToDevice,
-				0
-			);
-
-			cudaMemcpyAsync(
-				reinterpret_cast<void*>(d_denoiserPrevOutput),
-				reinterpret_cast<void*>(d_denoiserOutput),
-				imageSizeBytes,
-				cudaMemcpyDeviceToDevice,
-				0
-			);
-
-
-			cudaStreamSynchronize(0);
-			prevViewProjMatrix = viewProj;
-			///////////////////////////
-
-			VkCommandBufferBeginInfo beginInfo{};
-			beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-			beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-			vkBeginCommandBuffer(commandBuffer, &beginInfo);
 			//
+			//
+			//cudaMemcpyAsync(
+			//	reinterpret_cast<void*>(d_denoiserInput),
+			//	reinterpret_cast<void*>(d_denoiserOutput),
+			//	imageSizeBytes,
+			//	cudaMemcpyDeviceToDevice,
+			//	0
+			//);
+
+			//cudaMemcpyAsync(
+			//	reinterpret_cast<void*>(d_denoiserPrevOutput),
+			//	reinterpret_cast<void*>(d_denoiserOutput),
+			//	imageSizeBytes,
+			//	cudaMemcpyDeviceToDevice,
+			//	0
+			//);
+
+
+			//cudaStreamSynchronize(0);
+			//prevViewProjMatrix = viewProj;
+			/////////////////////////////
+
+			//VkCommandBufferBeginInfo beginInfo{};
+			//beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+			//beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+			//vkBeginCommandBuffer(commandBuffer, &beginInfo);
+			// <>
 
 			VkImage currentSwapImage = vulkanSwapChain->getImages()[vulkanRenderer->getCurrentImageIndex()];
 
-			VkImageMemoryBarrier barriers[2]{};
-
-			// computeOutputImage: GENERAL -> TRANSFER_SRC_OPTIMAL
-			barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-			barriers[0].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-			barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-			barriers[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-			barriers[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-			barriers[0].image = computeOutputImage->getImage();
-			barriers[0].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-			barriers[0].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-			barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-
-			// swapChainImage: UNDEFINED -> TRANSFER_DST_OPTIMAL
-			barriers[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-			barriers[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-			barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-			barriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-			barriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-			barriers[1].image = currentSwapImage;
-			barriers[1].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-			barriers[1].srcAccessMask = 0;
-			barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+			VkImageMemoryBarrier swapchainBarrier{};
+			swapchainBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			swapchainBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+			swapchainBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+			swapchainBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			swapchainBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			swapchainBarrier.image = currentSwapImage;
+			swapchainBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+			swapchainBarrier.srcAccessMask = 0;
+			swapchainBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
 
 			vkCmdPipelineBarrier(
 				commandBuffer,
-				VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+				VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
 				VK_PIPELINE_STAGE_TRANSFER_BIT,
 				0,
 				0, nullptr,
 				0, nullptr,
-				2, barriers
+				1, &swapchainBarrier
 			);
 
-			////
 			VkImageBlit blitRegion{};
 			blitRegion.srcOffsets[0] = { 0, 0, 0 };
 			blitRegion.srcOffsets[1] = { static_cast<int32_t>(extent.width), static_cast<int32_t>(extent.height), 1 };
@@ -244,33 +271,26 @@ void DicomEngine::run() {
 
 			vkCmdBlitImage(
 				commandBuffer,
-				computeOutputImage->getImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+				activePipeline->getOutputImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+				//dvrPipeline->getOutputImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 				currentSwapImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
 				1, &blitRegion,
-				VK_FILTER_NEAREST
+				VK_FILTER_LINEAR
 			);
 
-
-
-			///// 
-			barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-			barriers[0].newLayout = VK_IMAGE_LAYOUT_GENERAL;
-			barriers[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-			barriers[0].dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-
-			barriers[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-			barriers[1].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-			barriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-			barriers[1].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
+			swapchainBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+			swapchainBarrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+			swapchainBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+			swapchainBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 
 			vkCmdPipelineBarrier(
 				commandBuffer,
 				VK_PIPELINE_STAGE_TRANSFER_BIT,
-				VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+				VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
 				0,
 				0, nullptr,
 				0, nullptr,
-				2, barriers
+				1, &swapchainBarrier
 			);
 
 			vulkanRenderer->beginSwapChainRenderPass(commandBuffer, *vulkanRenderPass, *vulkanFramebuffers);
@@ -323,7 +343,9 @@ void DicomEngine::createTextureImage() {
 	DicomLoader::VolumeData volume;
 
 	//D:\Dicom\spine_mets_ct_seg\13697\59962\35784
-
+	// 
+	//D:/Dicom/spine_mets_ct_seg/13697/59962/35784
+	// 
 	//D:\Dicom\acrin_nsclc_fdg_pet\ACRIN-NSCLC-FDG-PET-188\79674\30498
 
 	//D:/Dicom/spine_mets_ct_seg/13697/59962/35784
@@ -331,13 +353,15 @@ void DicomEngine::createTextureImage() {
 	// 
 	// 
 	//D:/Dicom/eay131/EAY131-2921887/78798/72154
-	//D:/Dicom/cptac_luad/C3N - 02948/94020/78715
+	//D:/Dicom/cptac_luad/C3N-02948/94020/78715
 	//D:/Dicom/varepop_apollo/AP-26JK/94774/82144
 	//D:/Dicom/anti_pd_1_lung/PD-1-Lung-00020/02707/53014
 	//D:/Dicom/cc_tumor_heterogeneity/CCTH-B08/97023/84193
-
-
-	if (!DicomLoader::LoadDirectory("D:/Dicom/cptac_stad/C3L-06423/2012-04-06-42581/7-Body 1.0 CE  1.0 abdomen CE-25512", volume)) {
+	//D:/Dicom/covid_19_ny_sbu/A729169/1900-12-31-CT CHEST PULMONARY ANGIO WITH IV CON-34628/8-CTA 0.5 CE-30001
+	//D:\Dicom\varepop_apollo\AP-26JK\94774\82144
+	// 
+	//D:/Dicom/varepop_apollo/AP-V7RJ/1976-11-20-CT THORAX WO CONT-54647/8-ST   Vol. 0.5-98091
+	if (!DicomLoader::LoadDirectory("D:/Dicom/varepop_apollo/AP-V7RJ/1976-11-20-CT THORAX WO CONT-54647/8-ST   Vol. 0.5-98091", volume)) {
 		throw std::runtime_error("Failed to load DICOM file!");
 	}
 
@@ -360,9 +384,9 @@ void DicomEngine::createTextureImage() {
 
 	pushConstants.volumeScale = glm::vec4(sizeX, sizeY, sizeZ, 1.0f);
 
-	//std::cout << "DICOM Info:"
-	//	<< " Slope: " << volume.rescaleSlope
-	//	<< " Intercept: " << volume.rescaleIntercept << "\n";
+	std::cout << "DICOM Info:"
+		<< " Slope: " << volume.rescaleSlope
+		<< " Intercept: " << volume.rescaleIntercept << "\n";
 
 	//const uint16_t* p16 = reinterpret_cast<const uint16_t*>(volume.pixelData.data());
 	//std::cout << "Sample raw pixels: "
@@ -393,133 +417,138 @@ void DicomEngine::createTextureImage() {
 	dicomImage->copyFromBuffer(stagingBuffer.getBuffer());
 	dicomImage->transitionLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-	auto extent = vulkanSwapChain->getExtent();
+	//auto extent = vulkanSwapChain->getExtent();
 	/// optix need tiling linear but crashes cache hit todo find solution
-	computeOutputImage = std::make_unique<VulkanImage>(
-		vulkanDevice,
-		extent.width,
-		extent.height,
-		VK_FORMAT_R32G32B32A32_SFLOAT,
-		VK_IMAGE_TILING_LINEAR,
-		VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-		VMA_MEMORY_USAGE_GPU_ONLY,
-		VK_IMAGE_ASPECT_COLOR_BIT,
-		1,
-		true // isExportable
-	);
 
-	computeOutputImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+	//<>
 
-	normalImage = std::make_unique<VulkanImage>(
-		vulkanDevice,
-		extent.width,
-		extent.height,
-		VK_FORMAT_R32G32B32A32_SFLOAT,
-		VK_IMAGE_TILING_LINEAR,
-		VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-		VMA_MEMORY_USAGE_GPU_ONLY,
-		VK_IMAGE_ASPECT_COLOR_BIT,
-		1,
-		true // isExportable
-	);
+	//computeOutputImage = std::make_unique<VulkanImage>(
+	//	vulkanDevice,
+	//	extent.width,
+	//	extent.height,
+	//	VK_FORMAT_R32G32B32A32_SFLOAT,
+	//	VK_IMAGE_TILING_LINEAR,
+	//	VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+	//	VMA_MEMORY_USAGE_GPU_ONLY,
+	//	VK_IMAGE_ASPECT_COLOR_BIT,
+	//	1,
+	//	true // isExportable
+	//);
 
-	normalImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+	//computeOutputImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
 
-	////
+	//normalImage = std::make_unique<VulkanImage>(
+	//	vulkanDevice,
+	//	extent.width,
+	//	extent.height,
+	//	VK_FORMAT_R32G32B32A32_SFLOAT,
+	//	VK_IMAGE_TILING_LINEAR,
+	//	VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+	//	VMA_MEMORY_USAGE_GPU_ONLY,
+	//	VK_IMAGE_ASPECT_COLOR_BIT,
+	//	1,
+	//	true // isExportable
+	//);
+
+	//normalImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+
+	//////
 
 
 
-	accumulationImage = std::make_unique<VulkanImage>(
-		vulkanDevice,
-		extent.width,
-		extent.height,
-		VK_FORMAT_R32G32B32A32_SFLOAT,
-		VK_IMAGE_TILING_OPTIMAL,
-		VK_IMAGE_USAGE_STORAGE_BIT,
-		VMA_MEMORY_USAGE_GPU_ONLY,
-		VK_IMAGE_ASPECT_COLOR_BIT,
-		1
-	);
+	//accumulationImage = std::make_unique<VulkanImage>(
+	//	vulkanDevice,
+	//	extent.width,
+	//	extent.height,
+	//	VK_FORMAT_R32G32B32A32_SFLOAT,
+	//	VK_IMAGE_TILING_OPTIMAL,
+	//	VK_IMAGE_USAGE_STORAGE_BIT,
+	//	VMA_MEMORY_USAGE_GPU_ONLY,
+	//	VK_IMAGE_ASPECT_COLOR_BIT,
+	//	1
+	//);
 
-	accumulationImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+	//accumulationImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
 
+	///////
+
+	//flowImage = std::make_unique<VulkanImage>(
+	//	vulkanDevice,
+	//	extent.width,
+	//	extent.height,
+	//	VK_FORMAT_R16G16_SFLOAT,
+	//	VK_IMAGE_TILING_LINEAR,
+	//	VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+	//	VMA_MEMORY_USAGE_GPU_ONLY,
+	//	VK_IMAGE_ASPECT_COLOR_BIT,
+	//	1,
+	//	true // isExportable
+	//);
+
+	//flowImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+
+	///// optix initialization
+
+	//denoiser.init(extent.width, extent.height);
+	//size_t imageSizeBytes = extent.width * extent.height * 4 * sizeof(float);
+	//size_t flowSizeBytes = extent.width * extent.height * 2 * sizeof(uint16_t);
+
+	///// output image compute
+	//cudaExternalMemoryHandleDesc memDesc{};
+	//memDesc.type = cudaExternalMemoryHandleTypeOpaqueWin32;
+	//memDesc.handle.win32.handle = computeOutputImage->getWin32Handle();
+	//memDesc.size = imageSizeBytes;
+
+	//cudaImportExternalMemory(&cudaExtMemInput, &memDesc);
 	/////
 
-	flowImage = std::make_unique<VulkanImage>(
-		vulkanDevice,
-		extent.width,
-		extent.height,
-		VK_FORMAT_R16G16_SFLOAT,
-		VK_IMAGE_TILING_LINEAR,
-		VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-		VMA_MEMORY_USAGE_GPU_ONLY,
-		VK_IMAGE_ASPECT_COLOR_BIT,
-		1,
-		true // isExportable
-	);
+	//cudaExternalMemoryBufferDesc bufferDesc{};
+	//bufferDesc.offset = 0;
+	//bufferDesc.size = imageSizeBytes;
+	//bufferDesc.flags = 0;
 
-	flowImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+	//void* devPtr = nullptr;
+	//cudaExternalMemoryGetMappedBuffer(&devPtr, cudaExtMemInput, &bufferDesc);
+	//d_denoiserInput = reinterpret_cast<CUdeviceptr>(devPtr);
 
-	/// optix initialization
+	//cudaMalloc(reinterpret_cast<void**>(&d_denoiserOutput), imageSizeBytes);
+	//// //
+	//cudaExternalMemoryHandleDesc normalMemDesc{};
+	//normalMemDesc.type = cudaExternalMemoryHandleTypeOpaqueWin32;
+	//normalMemDesc.handle.win32.handle = normalImage->getWin32Handle();
+	//normalMemDesc.size = imageSizeBytes;
 
-	denoiser.init(extent.width, extent.height);
-	size_t imageSizeBytes = extent.width * extent.height * 4 * sizeof(float);
-	size_t flowSizeBytes = extent.width * extent.height * 2 * sizeof(uint16_t);
+	//cudaImportExternalMemory(&cudaExtMemNormal, &normalMemDesc);
 
-	/// output image compute
-	cudaExternalMemoryHandleDesc memDesc{};
-	memDesc.type = cudaExternalMemoryHandleTypeOpaqueWin32;
-	memDesc.handle.win32.handle = computeOutputImage->getWin32Handle();
-	memDesc.size = imageSizeBytes;
+	//cudaExternalMemoryBufferDesc normalBufferDesc{};
+	//normalBufferDesc.offset = 0;
+	//normalBufferDesc.size = imageSizeBytes;
+	//normalBufferDesc.flags = 0;
 
-	cudaImportExternalMemory(&cudaExtMemInput, &memDesc);
-	///
+	//void* devPtrNormal = nullptr;
+	//cudaExternalMemoryGetMappedBuffer(&devPtrNormal, cudaExtMemNormal, &normalBufferDesc);
+	//d_denoiserNormal = reinterpret_cast<CUdeviceptr>(devPtrNormal);
 
-	cudaExternalMemoryBufferDesc bufferDesc{};
-	bufferDesc.offset = 0;
-	bufferDesc.size = imageSizeBytes;
-	bufferDesc.flags = 0;
+	///// flow image
+	//cudaExternalMemoryHandleDesc flowMemDesc{};
+	//flowMemDesc.type = cudaExternalMemoryHandleTypeOpaqueWin32;
+	//flowMemDesc.handle.win32.handle = flowImage->getWin32Handle();
+	//flowMemDesc.size = flowSizeBytes;
+	//cudaImportExternalMemory(&cudaExtMemFlow, &flowMemDesc);
 
-	void* devPtr = nullptr;
-	cudaExternalMemoryGetMappedBuffer(&devPtr, cudaExtMemInput, &bufferDesc);
-	d_denoiserInput = reinterpret_cast<CUdeviceptr>(devPtr);
-
-	cudaMalloc(reinterpret_cast<void**>(&d_denoiserOutput), imageSizeBytes);
-	// //
-	cudaExternalMemoryHandleDesc normalMemDesc{};
-	normalMemDesc.type = cudaExternalMemoryHandleTypeOpaqueWin32;
-	normalMemDesc.handle.win32.handle = normalImage->getWin32Handle();
-	normalMemDesc.size = imageSizeBytes;
-
-	cudaImportExternalMemory(&cudaExtMemNormal, &normalMemDesc);
-
-	cudaExternalMemoryBufferDesc normalBufferDesc{};
-	normalBufferDesc.offset = 0;
-	normalBufferDesc.size = imageSizeBytes;
-	normalBufferDesc.flags = 0;
-
-	void* devPtrNormal = nullptr;
-	cudaExternalMemoryGetMappedBuffer(&devPtrNormal, cudaExtMemNormal, &normalBufferDesc);
-	d_denoiserNormal = reinterpret_cast<CUdeviceptr>(devPtrNormal);
-
-	/// flow image
-	cudaExternalMemoryHandleDesc flowMemDesc{};
-	flowMemDesc.type = cudaExternalMemoryHandleTypeOpaqueWin32;
-	flowMemDesc.handle.win32.handle = flowImage->getWin32Handle();
-	flowMemDesc.size = flowSizeBytes;
-	cudaImportExternalMemory(&cudaExtMemFlow, &flowMemDesc);
-
-	cudaExternalMemoryBufferDesc flowBufferDesc{};
-	flowBufferDesc.offset = 0;
-	flowBufferDesc.size = flowSizeBytes;
-	flowBufferDesc.flags = 0;
-	void* devPtrFlow = nullptr;
-	cudaExternalMemoryGetMappedBuffer(&devPtrFlow, cudaExtMemFlow, &flowBufferDesc);
-	d_denoiserFlow = reinterpret_cast<CUdeviceptr>(devPtrFlow);
+	//cudaExternalMemoryBufferDesc flowBufferDesc{};
+	//flowBufferDesc.offset = 0;
+	//flowBufferDesc.size = flowSizeBytes;
+	//flowBufferDesc.flags = 0;
+	//void* devPtrFlow = nullptr;
+	//cudaExternalMemoryGetMappedBuffer(&devPtrFlow, cudaExtMemFlow, &flowBufferDesc);
+	//d_denoiserFlow = reinterpret_cast<CUdeviceptr>(devPtrFlow);
 
 
-	cudaMalloc(reinterpret_cast<void**>(&d_denoiserPrevOutput), imageSizeBytes);
-	cudaMemset(reinterpret_cast<void*>(d_denoiserPrevOutput), 0, imageSizeBytes);
+	//cudaMalloc(reinterpret_cast<void**>(&d_denoiserPrevOutput), imageSizeBytes);
+	//cudaMemset(reinterpret_cast<void*>(d_denoiserPrevOutput), 0, imageSizeBytes);
+
+	// <>
 }
 
 void DicomEngine::createTextureSampler() {
@@ -542,7 +571,7 @@ void DicomEngine::createTextureSampler() {
 }
 
 void DicomEngine::createDescriptorPool() {
-	std::array<VkDescriptorPoolSize, 2> poolSizes{};
+	std::array<VkDescriptorPoolSize, 2> poolSizes{}; 
 
 	poolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	poolSizes[0].descriptorCount = 10; // more than need but no headache

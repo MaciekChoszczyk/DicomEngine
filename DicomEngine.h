@@ -24,6 +24,18 @@
 
 #include <DicomLoader.h>
 
+#include <pipelines/MipPipeline.h>
+#include <pipelines/DvrPipeline.h>
+#include <pipelines/PathTraceRawPipeline.h>
+
+#include <vector>
+
+enum class RenderMode {
+	Mip = 0,
+	Dvr = 1,
+	PathTrace = 2,
+	Count = 3,
+};
 
 class DicomEngine {
 public:
@@ -99,4 +111,7 @@ private:
 
 	void createComputeDescriptorSetLayout();
 	void createComputeDescriptorSets();
+
+	std::vector<std::unique_ptr<IVolumePipeline>> volumePipelines;
+	RenderMode currentRenderMode = RenderMode::PathTrace;
 };

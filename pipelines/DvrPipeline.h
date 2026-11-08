@@ -11,7 +11,8 @@
 
 class DvrPipeline : public IVolumePipeline {
 public:
-    DvrPipeline(VulkanDevice& vulkanDevice, VkImageView dicomImageView, VkSampler dicomSampler, uint32_t width, uint32_t height);
+    DvrPipeline(VulkanDevice& vulkanDevice, VkImageView dicomImageView, VkSampler dicomSampler, VkImageView  tfImageView, 
+        VkSampler tfSampler, uint32_t width, uint32_t height);
 
     ~DvrPipeline() override;
 
@@ -35,6 +36,9 @@ private:
     VulkanDevice& vulkanDevice;
     VkImageView dicomImageView;
     VkSampler dicomSampler;
+
+	VkImageView tfImageView;
+	VkSampler tfSampler;
 
     uint32_t width;
     uint32_t height;

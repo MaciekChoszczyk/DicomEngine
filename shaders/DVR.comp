@@ -1,10 +1,10 @@
 #version 450
 
-// Upewnij się, że rozmiar grupy (16x16 lub 8x8) zgadza się z dzielnikiem w vkCmdDispatch!
 layout (local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 layout (binding = 0) uniform writeonly image2D outputImage;
 layout (binding = 1) uniform sampler3D volumeData;
+layout (binding = 2) uniform sampler2D tfData;
 
 layout(push_constant) uniform PushContants {
     mat4 invViewProj;
@@ -21,11 +21,7 @@ layout(push_constant) uniform PushContants {
     float padding[14];
 } pc;
 
-// ============================================================================
-// 1. ODCZYT HU Z POPRAWNĄ INTERPOLACJĄ KODU UZUPEŁNIEŃ DO DWÓCH (U2)
-// ============================================================================
-// Dekoduje pojedynczy woksel przed uśrednianiem - całkowicie eliminuje fałszywy
-// szum "+1000 HU" na granicy tłuszczu (-100 HU) i mięśni (+40 HU)!
+
 float fetchTexelHU(ivec3 c, ivec3 maxCoord) {
     c = clamp(c, ivec3(0), maxCoord);
     float sampleVal = texelFetch(volumeData, c, 0).r;
@@ -36,13 +32,12 @@ float fetchTexelHU(ivec3 c, ivec3 maxCoord) {
     return raw * pc.rescaleSlope + pc.rescaleIntercept;
 }
 
-// Szybki odczyt najbliższego woksela (do przeskakiwania powietrza i cieni)
 float sampleHUNearest(vec3 uvw, ivec3 volDim, ivec3 maxCoord) {
     ivec3 c = ivec3(uvw * vec3(volDim));
     return fetchTexelHU(c, maxCoord);
 }
 
-// Pełna interpolacja trójliniowa po zdekodowaniu znaku (gładkie kości bez szumu)
+
 float sampleHU(vec3 uvw, ivec3 volDim, ivec3 maxCoord) {
     vec3 texPos = uvw * vec3(volDim) - 0.5;
     ivec3 base  = ivec3(floor(texPos));
@@ -65,55 +60,40 @@ float sampleHU(vec3 uvw, ivec3 volDim, ivec3 maxCoord) {
     return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
 }
 
-// ============================================================================
-// 2. ANATOMICZNA FUNKCJA TRANSFERU (Półprzezroczyste tkanki + Ostry szkielet)
-// ============================================================================
+
 vec4 evaluateTransferFunction(float hu, float stepSize, out vec3 matProps) {
-    // Twarde odcięcie powietrza tomografu (-550 HU), aby nigdy nie powstała czerwona kopuła
-    float lowBound = max(pc.windowCenter - (pc.windowWidth * 0.5), -550.0);
-    if (hu <= lowBound) {
+    float windowMin = pc.windowCenter - (pc.windowWidth * 0.5);
+    float windowMax = pc.windowCenter + (pc.windowWidth * 0.5);
+
+    
+    if (hu < windowMin || hu > windowMax) {
         matProps = vec3(0.0);
         return vec4(0.0);
     }
 
-    float intensity = clamp((hu - lowBound) / max(pc.windowWidth, 1.0), 0.0, 1.0);
+    
+    float normHU = (hu - windowMin) / max(pc.windowWidth, 1.0);
+    vec4 tfSample = texture(tfData, vec2(normHU, 0.5));
 
-    // Detekcja prawdziwej tkanki kostnej na podstawie skali Hounsfielda (> 160 HU)
-    float boneMask = smoothstep(150.0, 320.0, hu);
-    float denseBone = smoothstep(320.0, 900.0, hu);
+    if (tfSample.a <= 0.0001) {
+        matProps = vec3(0.0);
+        return vec4(0.0);
+    }
 
-    // Paleta barw:
-    vec3 colSkinMuscle = vec3(0.78, 0.20, 0.14); // Czerwono-szkarłatne mięśnie i naczynia
-    vec3 colTrabecular = vec3(0.92, 0.72, 0.48); // Istota gąbczasta kości / chrząstki (ciepły beż)
-    vec3 colCortical   = vec3(0.99, 0.97, 0.93); // Twarda kość zbita (porcelanowa biel)
-
-    vec3 tissueColor = mix(colSkinMuscle, colTrabecular, smoothstep(0.15, 0.55, intensity));
-    vec3 boneColor   = mix(colTrabecular, colCortical, denseBone);
-    vec3 albedo      = mix(tissueColor, boneColor, boneMask);
-
-    // Właściwości materiału: x = roughness, y = SSS, z = boneMask
+    float boneMask = smoothstep(200.0, 500.0, hu);
     matProps = vec3(
         mix(0.45, 0.14, boneMask),
-        mix(0.75, 0.10, boneMask),
+        mix(0.70, 0.05, boneMask),
         boneMask
     );
 
-    // KLUCZ DO WIDOCZNOŚCI SZKIELETU:
-    // Tkanki miękkie (< 160 HU) mają bardzo niską nieprzezroczystość (szkliste/półprzezroczyste),
-    // natomiast kości (> 160 HU) mają wysoką gęstość optyczną i są w pełni widoczne w środku!
-    float softAlpha = pow(intensity, 2.0) * 0.018;
-    float boneAlpha = pow(intensity, 1.4) * mix(0.28, 0.85, denseBone);
-    float baseAlpha = mix(softAlpha, boneAlpha, boneMask);
-
     const float refStep = 1.0 / 512.0;
-    float alpha = 1.0 - pow(max(1.0 - baseAlpha, 0.0001), stepSize / refStep);
+    float correctedAlpha = 1.0 - pow(max(1.0 - tfSample.a, 0.0001), stepSize / refStep);
 
-    return vec4(albedo, clamp(alpha, 0.0, 1.0));
+    return vec4(tfSample.rgb, clamp(correctedAlpha, 0.0, 1.0));
 }
 
-// ============================================================================
-// 3. GRADIENT I CIENIE WOLUMETRYCZNE
-// ============================================================================
+
 vec3 computeGradientForward(vec3 uvw, float centerHU, vec3 texelSize, ivec3 volDim, ivec3 maxCoord) {
     float dx = sampleHU(uvw + vec3(texelSize.x, 0.0, 0.0), volDim, maxCoord) - centerHU;
     float dy = sampleHU(uvw + vec3(0.0, texelSize.y, 0.0), volDim, maxCoord) - centerHU;
@@ -129,7 +109,6 @@ float computeVolumetricShadow(vec3 startUVW, vec3 lightDirWorld, float baseStepU
     float shadowStep   = baseStepUVW * 2.0;
     vec3 samplePos     = startUVW + lightDirUVW * shadowStep;
 
-    float lowBound = max(pc.windowCenter - (pc.windowWidth * 0.5), -550.0);
     float invWidth = 1.0 / max(pc.windowWidth, 1.0);
 
     for (int s = 0; s < 4; ++s) {
@@ -137,12 +116,15 @@ float computeVolumetricShadow(vec3 startUVW, vec3 lightDirWorld, float baseStepU
             break;
         }
 
-        // W cieniach wystarczy szybki odczyt najbliższego woksela
+        
         float shHU = sampleHUNearest(samplePos, volDim, maxCoord);
-        if (shHU > lowBound) {
-            float normDens = clamp((shHU - lowBound) * invWidth, 0.0, 1.0);
-            float isBone   = smoothstep(150.0, 300.0, shHU);
-            opticalDepth  += normDens * mix(0.08, 0.45, isBone);
+        float windowMin = pc.windowCenter - (pc.windowWidth * 0.5);
+        float shNorm = clamp((shHU - windowMin) / max(pc.windowWidth, 1.0), 0.0, 1.0);
+        float sampleExtinction = texture(tfData, vec2(shNorm, 0.5)).a;
+
+        if (sampleExtinction > 0.01) {
+            float isBone = smoothstep(160.0, 350.0, shHU);
+            opticalDepth += sampleExtinction * mix(0.1, 0.5, isBone);
         }
 
         samplePos  += lightDirUVW * shadowStep;
@@ -175,12 +157,13 @@ vec3 acesToneMapping(vec3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
-// ============================================================================
-// MAIN
-// ============================================================================
+
 void main() {
     ivec2 pixelCoord = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = imageSize(outputImage);
+
+    float windowMin = pc.windowCenter - (pc.windowWidth * 0.5);
+    float windowMax = pc.windowCenter + (pc.windowWidth * 0.5);
 
     if (pixelCoord.x >= size.x || pixelCoord.y >= size.y) return;
 
@@ -223,8 +206,7 @@ void main() {
     vec3 accColor  = vec3(0.0);
     float accAlpha = 0.0;
 
-    float lowBound = max(pc.windowCenter - (pc.windowWidth * 0.5), -550.0);
-
+  
     for (int i = 0; i < NUM_STEPS; ++i) {
         if (t > tExit || accAlpha >= 0.99) break;
 
@@ -237,21 +219,23 @@ void main() {
             continue;
         }
 
-        // Szybki test woksela przed pełną interpolacją trójliniową
+
+
+        
         float fastHU = sampleHUNearest(uvw, volDim, maxCoord);
-        if (fastHU < lowBound - 150.0) {
+        if (fastHU < windowMin - 50.0 || fastHU > windowMax + 50.0) {
             t += stepSize;
             continue;
         }
 
-        // Dokładna wartość HU bez przekłamań znaku na granicach tkanek
+        
         float hu = sampleHU(uvw, volDim, maxCoord);
-        if (hu <= lowBound) {
+        if (hu < windowMin || hu > windowMax) {
             t += stepSize;
             continue;
         }
 
-        vec3 matProps; // x: roughness, y: sssWeight, z: boneMask
+        vec3 matProps; 
         vec4 sampleData = evaluateTransferFunction(hu, stepSize, matProps);
 
         if (sampleData.a > 0.0005) {
@@ -263,8 +247,7 @@ void main() {
 
             vec3 normal = (gradMag > 2.0) ? (grad / gradMag) : viewDir;
 
-            // Dla tkanek miękkich pokazujemy głównie ścianki/granice (efekt rentgenowski/szklisty),
-            // natomiast dla kości (matProps.z > 0.5) zachowujemy pełne, twarde krycie
+
             float surfaceFactor = clamp(gradMag / 180.0, 0.08, 1.4);
             sampleAlpha *= mix(surfaceFactor, 1.0, matProps.z);
             sampleAlpha  = clamp(sampleAlpha, 0.0, 1.0);
@@ -276,8 +259,7 @@ void main() {
 
             float cavityAO = clamp(0.40 + 0.60 * shadow, 0.25, 1.0);
 
-            // Oświetlenie: Key Light + SSS + Fill Light + Specular + Rim
-            float NdotL   = abs(dot(normal, keyLightDir)); // abs oświetla również przekroje
+            float NdotL   = abs(dot(normal, keyLightDir)); 
             float wrap    = matProps.y * 0.45;
             float diffKey = max(0.0, (NdotL + wrap) / (1.0 + wrap));
 

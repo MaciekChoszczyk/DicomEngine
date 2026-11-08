@@ -1,7 +1,7 @@
-#ifndef VULKAN_TYPES_H
-#define VULKAN_TYPES_H
+#pragma once
 
 #include <glm/glm.hpp>
+#include <cstdint>
 
 struct WindowingPushConstant {
     glm::mat4 invViewProj; // 64 bytes
@@ -23,4 +23,17 @@ struct WindowingPushConstant {
     // 
 };
 
-#endif 
+struct TFControlPoint {
+    float x; // HU axis
+    float y; // opacity axis
+    glm::vec3 color; // rgb 0.0 - 1.0
+};
+
+struct UIState {
+    float currentFPS = 0.0f;
+    uint32_t sampleCount = 0;
+    WindowingPushConstant pushConstants{};
+
+	bool windowingChanged = false;
+    bool tfChanged = false;
+};

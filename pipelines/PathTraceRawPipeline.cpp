@@ -2,7 +2,9 @@
 #include <array>
 
 PathTraceRawPipeline::PathTraceRawPipeline(VulkanDevice& vulkanDevice, VkImageView dicomImageView, VkSampler dicomSampler,
+	VkImageView tfImageView, VkSampler tfSampler,
 	uint32_t width, uint32_t height) : vulkanDevice(vulkanDevice), dicomImageView(dicomImageView), dicomSampler(dicomSampler),
+	tfImageView(tfImageView), tfSampler(tfSampler),
 	width(width), height(height) {
 
 	createOutputImage();
@@ -180,7 +182,7 @@ void PathTraceRawPipeline::createAccumImage() {
 }
 
 void PathTraceRawPipeline::createDescriptorSetLayout() {
-	std::array<VkDescriptorSetLayoutBinding, 3> bindings{};
+	std::array<VkDescriptorSetLayoutBinding, 4> bindings{};
 	
 	// outputImage
 	bindings[0].binding = 0;
@@ -200,6 +202,12 @@ void PathTraceRawPipeline::createDescriptorSetLayout() {
 	bindings[2].descriptorCount = 1;
 	bindings[2].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
+	// tf data
+	bindings[3].binding = 3;
+	bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	bindings[3].descriptorCount = 1;
+	bindings[3].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
 	VkDescriptorSetLayoutCreateInfo createInfo{};
 	createInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
 	createInfo.bindingCount = static_cast<uint32_t>(bindings.size());
@@ -216,8 +224,10 @@ void PathTraceRawPipeline::createDescriptorPool() {
 	descriptorPoolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
 	descriptorPoolSizes[0].descriptorCount = 1;
 
+	// ( volume + tf -> that's why count = 2 )
+
 	descriptorPoolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	descriptorPoolSizes[1].descriptorCount = 1;
+	descriptorPoolSizes[1].descriptorCount = 2;
 
 	descriptorPoolSizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
 	descriptorPoolSizes[2].descriptorCount = 1;
@@ -262,7 +272,12 @@ void PathTraceRawPipeline::updateDescriptorSet() {
 	accumImageInfo.imageView = vulkanAccumImage->getImageView();
 	accumImageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
-	std::array<VkWriteDescriptorSet, 3> descriptorWrites{};
+	VkDescriptorImageInfo tfImageInfo{};
+	tfImageInfo.sampler = tfSampler;
+	tfImageInfo.imageView = tfImageView;
+	tfImageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+	std::array<VkWriteDescriptorSet, 4> descriptorWrites{};
 	descriptorWrites[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 	descriptorWrites[0].dstSet = descriptorSet;
 	descriptorWrites[0].dstBinding = 0;
@@ -286,6 +301,14 @@ void PathTraceRawPipeline::updateDescriptorSet() {
 	descriptorWrites[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
 	descriptorWrites[2].descriptorCount = 1;
 	descriptorWrites[2].pImageInfo = &accumImageInfo;
+
+	descriptorWrites[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	descriptorWrites[3].dstSet = descriptorSet;
+	descriptorWrites[3].dstBinding = 3;
+	descriptorWrites[3].dstArrayElement = 0;
+	descriptorWrites[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	descriptorWrites[3].descriptorCount = 1;
+	descriptorWrites[3].pImageInfo = &tfImageInfo;
 
 	vkUpdateDescriptorSets(
 		vulkanDevice.getDevice(),

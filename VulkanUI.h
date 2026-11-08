@@ -11,8 +11,6 @@
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
 
-
-
 class VulkanUI {
 public:
 	VulkanUI(VulkanDevice& vulkanDevice, VulkanRenderPass& vulkanRenderPass, VulkanSwapChain& vulkanSwapChain, GLFWwindow* window);
@@ -22,12 +20,16 @@ public:
 	VulkanUI& operator=(const VulkanUI&) = delete;
 
 	void beginFrame();
-	void renderControls(WindowingPushConstant& pushConstants, uint32_t& frameIndex);
+	void renderUI(UIState& state, std::vector<TFControlPoint>& tfPoints);
 	void endFrame(VkCommandBuffer commandBuffer);
 private:
+	void renderDicomControls(UIState& state);
+	void renderTransferFunctionControls(UIState& state, std::vector<TFControlPoint>& tfPoints);
 	void createDescriptorPool();
 
 	VulkanDevice& vulkanDevice;
 	VkDescriptorPool imguiPool = VK_NULL_HANDLE;
+
+	int draggedPoint = -1;
 
 };

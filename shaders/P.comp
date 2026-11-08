@@ -5,6 +5,7 @@ layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
 layout(binding = 0, rgba32f) uniform writeonly image2D outputImage;
 layout(binding = 1) uniform sampler3D volumeData;
 layout(binding = 2, rgba32f) uniform image2D accumImage;
+layout(binding = 3) uniform sampler2D tfData;
 
 layout(push_constant) uniform PushConstants {
     mat4 invViewProj;
@@ -95,7 +96,6 @@ TissueSample sampleTissue(vec3 worldPos, vec3 boxMin, vec3 boxMax) {
     vec3 tc = (worldPos - boxMin) / (boxMax - boxMin);
     tc.y = 1.0 - tc.y;
 
-  
     if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0))) || tc.y > 0.75) {
         return tissue;
     }
@@ -107,38 +107,33 @@ TissueSample sampleTissue(vec3 worldPos, vec3 boxMin, vec3 boxMax) {
 
     float hu = sampleRawHU(tc);
 
-    float lowBound  = pc.windowCenter - pc.windowWidth * 0.5;
-    float highBound = pc.windowCenter + pc.windowWidth * 0.5;
+    // Identyczny windowing jak w DVR:
+    float windowMin = pc.windowCenter - (pc.windowWidth * 0.5);
+    float windowMax = pc.windowCenter + (pc.windowWidth * 0.5);
 
-    
-    if (hu < lowBound || hu > highBound || hu < -850.0 || hu > 3000.0) {
+    // Odrzucenie wokseli spoza wybranego przedziału Center/Width
+    if (hu < windowMin || hu > windowMax) {
         return tissue;
     }
 
-    
-    float f = clamp((hu - lowBound) / max(pc.windowWidth, 1.0), 0.0, 1.0);
+    // Normalizacja względem Window Center i Width
+    float normHU = clamp((hu - windowMin) / max(pc.windowWidth, 1.0), 0.0, 1.0);
 
-  
-    float density = smoothstep(0.0, 1.0, f);
-    tissue.extinction = 4.0 + 36.0 * pow(density, 1.4);
+    // Próbkowanie Transfer Function zinterpolowanej z ImGui
+    vec4 tf = texture(tfData, vec2(normHU, 0.5));
 
-    if (hu < -40.0) {
-      
-        float t = smoothstep(-500.0, -40.0, hu);
-        tissue.albedo = mix(vec3(0.82, 0.58, 0.48), vec3(0.85, 0.55, 0.38), t);
-        tissue.g = 0.82;
-    } else if (hu < 190.0) {
-        
-        float t = smoothstep(-40.0, 190.0, hu);
-        tissue.albedo = mix(vec3(0.68, 0.12, 0.10), vec3(0.95, 0.22, 0.15), t);
-        tissue.g = 0.78;
-    } else {
-        
-        float t = smoothstep(190.0, 900.0, hu);
-        tissue.albedo = mix(vec3(0.90, 0.76, 0.62), vec3(0.98, 0.96, 0.92), t);
-        tissue.extinction = 25.0 + 75.0 * t; 
-        tissue.g = 0.40;
+    if (tf.a < 0.001) {
+        return tissue;
     }
+
+    // Skalowanie ekstynkcji pod kątem Woodcock Trackingu
+    tissue.extinction = tf.a * 80.0;
+    tissue.albedo = tf.rgb;
+
+    // Anizotropia rozpraszania Henyey-Greensteina:
+    // Tkanki miękkie rozpraszają mocno w przód (g=0.8), gęsta kość bardziej izotropowo (g=0.45)
+    float boneFactor = smoothstep(windowMin + 0.3 * pc.windowWidth, windowMin + 0.7 * pc.windowWidth, hu);
+    tissue.g = mix(0.80, 0.45, boneFactor);
 
     return tissue;
 }

@@ -10,7 +10,8 @@
 
 class PathTraceRawPipeline : public IVolumePipeline {
 public:
-	PathTraceRawPipeline(VulkanDevice& device, VkImageView dicomImage, VkSampler dicomSampler, uint32_t width, uint32_t height);
+	PathTraceRawPipeline(VulkanDevice& device, VkImageView dicomImage, VkSampler dicomSampler, VkImageView tfImageView,
+	VkSampler tfSampler, uint32_t width, uint32_t height);
 
 	~PathTraceRawPipeline();
 
@@ -33,6 +34,9 @@ private:
 	VulkanDevice& vulkanDevice;
 	VkImageView dicomImageView;
 	VkSampler dicomSampler;
+
+	VkImageView tfImageView;
+	VkSampler tfSampler;
 
 	uint32_t width;
 	uint32_t height;

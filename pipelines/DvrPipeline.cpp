@@ -2,8 +2,9 @@
 #include <array>
 
 DvrPipeline::DvrPipeline(VulkanDevice& vulkanDevice,
-	VkImageView dicomImageView, VkSampler dicomSampler, uint32_t width, uint32_t height)
-	: vulkanDevice(vulkanDevice), dicomImageView(dicomImageView), dicomSampler(dicomSampler), width(width), height(height) {
+	VkImageView dicomImageView, VkSampler dicomSampler, VkImageView tfImageView, VkSampler tfSampler, uint32_t width, uint32_t height)
+	: vulkanDevice(vulkanDevice), dicomImageView(dicomImageView), dicomSampler(dicomSampler),
+	tfImageView(tfImageView), tfSampler(tfSampler), width(width), height(height) {
 	createOutputImage();
 	createDescriptorSetLayout();
 	createDescriptorPool();
@@ -149,7 +150,7 @@ void DvrPipeline::createOutputImage() {
 void DvrPipeline::createDescriptorSetLayout() {
 
 
-	std::array<VkDescriptorSetLayoutBinding, 2> bindings{};
+	std::array<VkDescriptorSetLayoutBinding, 3> bindings{};
 	// storage Image ( to blit )
 	bindings[0].binding = 0;
 	bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -162,6 +163,11 @@ void DvrPipeline::createDescriptorSetLayout() {
 	bindings[1].descriptorCount = 1;
 	bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
+	// tf data
+	bindings[2].binding = 2;
+	bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	bindings[2].descriptorCount = 1;
+	bindings[2].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
 	VkDescriptorSetLayoutCreateInfo createInfo{};
 	createInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -175,12 +181,14 @@ void DvrPipeline::createDescriptorSetLayout() {
 }
 
 void DvrPipeline::createDescriptorPool() {
+	// ( volume + tf -> that's why count = 2 )
 	std::array<VkDescriptorPoolSize, 2> descriptorPoolSizes{};
 	descriptorPoolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	descriptorPoolSizes[0].descriptorCount = 1;
+	descriptorPoolSizes[0].descriptorCount = 2;
 
 	descriptorPoolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
 	descriptorPoolSizes[1].descriptorCount = 1;
+
 
 	VkDescriptorPoolCreateInfo createInfo{};
 	createInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -216,7 +224,12 @@ void DvrPipeline::updateDescriptorSet() {
 	volumeImageInfo.imageView = dicomImageView;
 	volumeImageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-	std::array<VkWriteDescriptorSet, 2> descriptorWrites{};
+	VkDescriptorImageInfo tfImageInfo{};
+	tfImageInfo.sampler = tfSampler;
+	tfImageInfo.imageView = tfImageView;
+	tfImageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+	std::array<VkWriteDescriptorSet, 3> descriptorWrites{};
 	descriptorWrites[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 	descriptorWrites[0].dstSet = descriptorSet;
 	descriptorWrites[0].dstBinding = 0;
@@ -232,6 +245,14 @@ void DvrPipeline::updateDescriptorSet() {
 	descriptorWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	descriptorWrites[1].descriptorCount = 1;
 	descriptorWrites[1].pImageInfo = &volumeImageInfo;
+
+	descriptorWrites[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	descriptorWrites[2].dstSet = descriptorSet;
+	descriptorWrites[2].dstBinding = 2;
+	descriptorWrites[2].dstArrayElement = 0;
+	descriptorWrites[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	descriptorWrites[2].descriptorCount = 1;
+	descriptorWrites[2].pImageInfo = &tfImageInfo;
 
 	vkUpdateDescriptorSets(
 		vulkanDevice.getDevice(),

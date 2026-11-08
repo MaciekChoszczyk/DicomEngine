@@ -60,8 +60,13 @@ private:
 	//std::unique_ptr<VulkanBuffer> indexBuffer;
 	
 	std::unique_ptr<VulkanImage> dicomImage;
-	VkSampler textureSampler = VK_NULL_HANDLE;
-	VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
+	VkSampler dicomTextureSampler = VK_NULL_HANDLE;
+
+	std::unique_ptr<VulkanImage> tfImage;
+	VkSampler tfTextureSampler = VK_NULL_HANDLE;
+	std::unique_ptr<VulkanBuffer> stagingBufferTF;
+
+	//VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
 	//VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
 
 	VkDescriptorSetLayout computeDescriptorSetLayout = VK_NULL_HANDLE;
@@ -78,8 +83,6 @@ private:
 	std::unique_ptr<VulkanImage> accumulationImage;
 	uint32_t frameIndex = 0;
 	glm::mat4 prevViewMatrix{ 1.0f };
-
-
 
 	float deltaTime = 0.0f;
 	float lastFrame = 0.0f;
@@ -104,14 +107,30 @@ private:
 	//void createVertexBuffers();
 	//void createIndexBuffers();
 
-	void createTextureImage();
-	void createTextureSampler();
-	void createDescriptorPool();
+	void createDicomVolumeTextureImage();
+	void createDicomVolumeTextureSampler();
+
+	void createTransferFunctionTextureImage();
+	void createTransferFunctionTextureSampler();
+
+	void updateTransferFunctionTexture(const std::vector<TFControlPoint>& tfPoints);
+	std::vector<uint8_t> generateTransferFunctionDataFromPoints(const std::vector<TFControlPoint>& tfPoints);
+
+	//void createDescriptorPool();
 	//void createDescriptorSets();
 
 	void createComputeDescriptorSetLayout();
 	void createComputeDescriptorSets();
 
 	std::vector<std::unique_ptr<IVolumePipeline>> volumePipelines;
-	RenderMode currentRenderMode = RenderMode::PathTrace;
+	RenderMode currentRenderMode = RenderMode::Dvr;
+
+	std::vector<TFControlPoint> tfPoints = {
+		{ 0.0f,  0.0f, glm::vec3(0.0f, 0.0f, 0.0f) },          
+		{ 0.35f, 0.0f, glm::vec3(0.6f, 0.2f, 0.15f) },       
+		{ 0.55f, 0.8f, glm::vec3(0.9f, 0.1f, 0.1f) },         
+		{ 0.85f, 1.0f, glm::vec3(0.95f, 0.95f, 0.85f) },      
+		{ 1.0f,  1.0f, glm::vec3(1.0f, 1.0f, 1.0f) }         
+	};
+
 };

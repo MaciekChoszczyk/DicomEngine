@@ -4,7 +4,7 @@
 
 
 DicomEngine::DicomEngine()
-	: vulkanWindow(1920, 1080, "DicomEngine"),
+	: vulkanWindow(2560, 1800, "DicomEngine"),
 	vulkanDevice(vulkanWindow) {
 
 	inputManager.init(vulkanWindow.getGLFWwindow());
@@ -21,8 +21,11 @@ DicomEngine::DicomEngine()
 
 	camera = std::make_unique<FlyCamera>(glm::vec3(0.0f, 0.0f, 2.5f));
 
-	createTextureImage();
-	createTextureSampler();
+	createDicomVolumeTextureImage();
+	createDicomVolumeTextureSampler();
+
+	createTransferFunctionTextureImage();
+	createTransferFunctionTextureSampler();
 
 	//<>
 	//createDescriptorPool();
@@ -43,17 +46,17 @@ DicomEngine::DicomEngine()
 	volumePipelines.resize(static_cast<size_t>(RenderMode::Count));
 
 	volumePipelines[static_cast<size_t>(RenderMode::Mip)] = std::make_unique<MipPipeline>(
-		vulkanDevice, dicomImage->getImageView(), textureSampler,
+		vulkanDevice, dicomImage->getImageView(), dicomTextureSampler,
 		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
 	);
 
 	volumePipelines[static_cast<size_t>(RenderMode::Dvr)] = std::make_unique<DvrPipeline>(
-		vulkanDevice, dicomImage->getImageView(), textureSampler,
+		vulkanDevice, dicomImage->getImageView(), dicomTextureSampler, tfImage->getImageView(), tfTextureSampler,
 		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
 	);
 
 	volumePipelines[static_cast<size_t>(RenderMode::PathTrace)] = std::make_unique<PathTraceRawPipeline>(
-		vulkanDevice, dicomImage->getImageView(), textureSampler,
+		vulkanDevice, dicomImage->getImageView(), dicomTextureSampler, tfImage->getImageView(), tfTextureSampler,
 		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
 	);
 
@@ -85,8 +88,12 @@ DicomEngine::~DicomEngine() noexcept {
 	//	cudaExtMemFlow = nullptr;
 	//}
 
-	if (textureSampler != VK_NULL_HANDLE) {
-		vkDestroySampler(vulkanDevice.getDevice(), textureSampler, nullptr);
+	if (dicomTextureSampler != VK_NULL_HANDLE) {
+		vkDestroySampler(vulkanDevice.getDevice(), dicomTextureSampler, nullptr);
+	}
+
+	if (tfTextureSampler != VK_NULL_HANDLE) {
+		vkDestroySampler(vulkanDevice.getDevice(), tfTextureSampler, nullptr);
 	}
 	
 	//if (computeDescriptorSetLayout != VK_NULL_HANDLE) {
@@ -296,9 +303,25 @@ void DicomEngine::run() {
 			vulkanRenderer->beginSwapChainRenderPass(commandBuffer, *vulkanRenderPass, *vulkanFramebuffers);
 
 			if (vulkanUI) {
+
+				UIState state{};
+				state.sampleCount = frameIndex;
+				state.currentFPS = ImGui::GetIO().Framerate;
+				state.pushConstants = this->pushConstants;
+
 				vulkanUI->beginFrame();
-				vulkanUI->renderControls(pushConstants, frameIndex);
+				vulkanUI->renderUI(state, tfPoints);
 				vulkanUI->endFrame(commandBuffer);
+
+				if (state.windowingChanged) {
+					this->pushConstants = state.pushConstants;
+					frameIndex = 0;
+				}
+
+				if (state.tfChanged) {
+					frameIndex = 0;
+					updateTransferFunctionTexture(tfPoints);
+				}
 			}
 
 			vulkanRenderer->endSwapChainRenderPass(commandBuffer);
@@ -339,7 +362,7 @@ void DicomEngine::createIndexBuffers() {
 
 */
 
-void DicomEngine::createTextureImage() {
+void DicomEngine::createDicomVolumeTextureImage() {
 	DicomLoader::VolumeData volume;
 
 	//D:\Dicom\spine_mets_ct_seg\13697\59962\35784
@@ -361,7 +384,7 @@ void DicomEngine::createTextureImage() {
 	//D:\Dicom\varepop_apollo\AP-26JK\94774\82144
 	// 
 	//D:/Dicom/varepop_apollo/AP-V7RJ/1976-11-20-CT THORAX WO CONT-54647/8-ST   Vol. 0.5-98091
-	if (!DicomLoader::LoadDirectory("D:/Dicom/varepop_apollo/AP-V7RJ/1976-11-20-CT THORAX WO CONT-54647/8-ST   Vol. 0.5-98091", volume)) {
+	if (!DicomLoader::LoadDirectory("D:/Dicom/covid_19_ny_sbu/A729169/1900-12-31-CT CHEST PULMONARY ANGIO WITH IV CON-34628/8-CTA 0.5 CE-30001", volume)) {
 		throw std::runtime_error("Failed to load DICOM file!");
 	}
 
@@ -551,7 +574,7 @@ void DicomEngine::createTextureImage() {
 	// <>
 }
 
-void DicomEngine::createTextureSampler() {
+void DicomEngine::createDicomVolumeTextureSampler() {
 	VkSamplerCreateInfo samplerInfo{};
 	samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
 	samplerInfo.magFilter = VK_FILTER_LINEAR;
@@ -565,10 +588,108 @@ void DicomEngine::createTextureSampler() {
 	samplerInfo.compareEnable = VK_FALSE;
 	samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
 
-	if (vkCreateSampler(vulkanDevice.getDevice(), &samplerInfo, nullptr, &textureSampler) != VK_SUCCESS) {
+	if (vkCreateSampler(vulkanDevice.getDevice(), &samplerInfo, nullptr, &dicomTextureSampler) != VK_SUCCESS) {
 		throw std::runtime_error("failed to create texture sampler!");
 	}
 }
+
+void DicomEngine::createTransferFunctionTextureImage() {
+	const uint32_t tfWidth = 256;
+	const uint32_t tfHeight = 1;
+	VkDeviceSize imageSize = tfWidth * tfHeight * 4; // 1024 bytes  
+
+	stagingBufferTF = std::make_unique<VulkanBuffer>(
+		vulkanDevice,
+		imageSize,
+		VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+		VMA_MEMORY_USAGE_CPU_TO_GPU
+	);
+
+	tfImage = std::make_unique<VulkanImage>(
+		vulkanDevice,
+		tfWidth,
+		tfHeight,
+		VK_FORMAT_R8G8B8A8_UNORM,
+		VK_IMAGE_TILING_OPTIMAL,
+		VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+		VMA_MEMORY_USAGE_GPU_ONLY,
+		VK_IMAGE_ASPECT_COLOR_BIT
+	);
+	
+	updateTransferFunctionTexture(this->tfPoints);
+
+}
+
+std::vector<uint8_t> DicomEngine::generateTransferFunctionDataFromPoints(const std::vector<TFControlPoint>& tfPoints) {
+	const uint32_t tfWidth = 256;
+	std::vector<uint8_t> data(tfWidth * 4);
+
+	if (tfPoints.empty()) {
+		std::fill(data.begin(), data.end(), 0);
+		return data;
+	}
+
+	for (uint32_t i = 0; i < tfWidth; i++) {
+		float x = static_cast<float>(i) / static_cast<float>(tfWidth - 1);
+		glm::vec3 color(0.0f);
+		float alpha = 0.0f;
+		if (x <= tfPoints.front().x) {
+			color = tfPoints.front().color;
+			alpha = tfPoints.front().y;
+		} else if (x >= tfPoints.back().x) {
+			color = tfPoints.back().color;
+			alpha = tfPoints.back().y;
+		} else {
+			for (size_t p = 0; p + 1 < tfPoints.size(); p++) {
+				if (x >= tfPoints[p].x && x <= tfPoints[p + 1].x) {
+					float segmentWidth = tfPoints[p + 1].x - tfPoints[p].x;
+					float t = (segmentWidth > 0.00001f) ? ((x - tfPoints[p].x) / segmentWidth) : 0.0f;
+
+					color = glm::mix(tfPoints[p].color, tfPoints[p + 1].color, t);
+					alpha = glm::mix(tfPoints[p].y, tfPoints[p + 1].y, t);
+					break;
+				}
+			}
+		}
+		data[i * 4 + 0] = static_cast<uint8_t>(std::clamp(color.r, 0.0f, 1.0f) * 255.0f);
+		data[i * 4 + 1] = static_cast<uint8_t>(std::clamp(color.g, 0.0f, 1.0f) * 255.0f);
+		data[i * 4 + 2] = static_cast<uint8_t>(std::clamp(color.b, 0.0f, 1.0f) * 255.0f);
+		data[i * 4 + 3] = static_cast<uint8_t>(std::clamp(alpha, 0.0f, 1.0f) * 255.0f);
+	}
+	return data;
+}
+
+void DicomEngine::updateTransferFunctionTexture(const std::vector<TFControlPoint>& tfPoints) {
+	if (!stagingBufferTF || !tfImage) return;
+	std::vector<uint8_t> tfData = generateTransferFunctionDataFromPoints(tfPoints);
+
+	stagingBufferTF->writeToBuffer(tfData.data(), tfData.size());
+
+	tfImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+	tfImage->copyFromBuffer(stagingBufferTF->getBuffer());
+	tfImage->transitionLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+void DicomEngine::createTransferFunctionTextureSampler() {
+	VkSamplerCreateInfo samplerInfo{};
+	samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+	samplerInfo.magFilter = VK_FILTER_LINEAR;
+	samplerInfo.minFilter = VK_FILTER_LINEAR;
+	samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+	samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerInfo.anisotropyEnable = VK_FALSE;
+	samplerInfo.maxAnisotropy = 1.0f;
+	samplerInfo.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+	samplerInfo.unnormalizedCoordinates = VK_FALSE;
+
+	if (vkCreateSampler(vulkanDevice.getDevice(), &samplerInfo, nullptr, &tfTextureSampler) != VK_SUCCESS) {
+		throw std::runtime_error("failed to create transfer function texture sampler!");
+	}
+}
+
+/*
 
 void DicomEngine::createDescriptorPool() {
 	std::array<VkDescriptorPoolSize, 2> poolSizes{}; 
@@ -577,6 +698,7 @@ void DicomEngine::createDescriptorPool() {
 	poolSizes[0].descriptorCount = 10; // more than need but no headache
 
 	poolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	poolSizes[1].descriptorCount = 10;
 	poolSizes[1].descriptorCount = 10;
 
 	VkDescriptorPoolCreateInfo poolInfo{};
@@ -589,6 +711,9 @@ void DicomEngine::createDescriptorPool() {
 		throw std::runtime_error("failed to create descriptor pool!");
 	}
 }
+
+*/
+
 /*
 void DicomEngine::createDescriptorSets() {
 	VkDescriptorSetLayout layout = vulkanPipeline->getDescriptorSetLayout();
@@ -676,6 +801,8 @@ void DicomEngine::createComputeDescriptorSetLayout() {
 
 }
 
+/*
+
 void DicomEngine::createComputeDescriptorSets() {
 	VkDescriptorSetAllocateInfo allocInfo{};
 	allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -761,3 +888,5 @@ void DicomEngine::createComputeDescriptorSets() {
 		nullptr
 	);
 }
+
+*/

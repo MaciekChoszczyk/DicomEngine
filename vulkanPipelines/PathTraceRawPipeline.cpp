@@ -1,4 +1,4 @@
-#include <pipelines/PathTraceRawPipeline.h>
+#include <vulkanPipelines/PathTraceRawPipeline.h>
 #include <array>
 
 PathTraceRawPipeline::PathTraceRawPipeline(VulkanDevice& vulkanDevice, VkImageView dicomImageView, VkSampler dicomSampler,

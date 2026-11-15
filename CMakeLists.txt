@@ -6,17 +6,22 @@ if (POLICY CMP0141)
   set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<IF:$<AND:$<C_COMPILER_ID:MSVC>,$<CXX_COMPILER_ID:MSVC>>,$<$<CONFIG:Debug,RelWithDebInfo>:EditAndContinue>,$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>>")
 endif()
 
-project ("DicomEngine" VERSION 1.0.0)
+project ("DicomEngine" VERSION 1.0.0 LANGUAGES CXX CUDA)
 
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+set(CMAKE_CUDA_STANDARD 20)
+set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+set(CMAKE_CUDA_ARCHITECTURES native)
 
 find_package(Vulkan REQUIRED)
 find_package(GDCM REQUIRED)
 find_package(glfw3 CONFIG REQUIRED)
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
+find_package(CUDAToolkit REQUIRED)
 
 find_program(GLSLC glslc HINTS ENV VULKAN_SDK PATH_SUFFIXES Bin bin REQUIRED)
 
@@ -83,13 +88,21 @@ add_executable(DicomEngine
     "VulkanUI.cpp"
     "denoiser/OptixDenoiserWrapper.h"
     "denoiser/OptixDenoiserWrapper.cpp"
-    "pipelines/IVolumePipeline.h"
-    "pipelines/MipPipeline.h"
-    "pipelines/MipPipeline.cpp"
-    "pipelines/DvrPipeline.h"
-    "pipelines/DvrPipeline.cpp"
-    "pipelines/PathTraceRawPipeline.h"
-    "pipelines/PathTraceRawPipeline.cpp"
+    "vulkanPipelines/IVolumePipeline.h"
+    "vulkanPipelines/MipPipeline.h"
+    "vulkanPipelines/MipPipeline.cpp"
+    "vulkanPipelines/DvrPipeline.h"
+    "vulkanPipelines/DvrPipeline.cpp"
+    "vulkanPipelines/PathTraceRawPipeline.h"
+    "vulkanPipelines/PathTraceRawPipeline.cpp"
+    "cudaPipelines/ICudaVolumePipeline.h"
+    "cudaPipelines/CudaTestKernel.cuh"
+    "cudaPipelines/CudaTestKernel.cu"
+    "cuda/CudaResources.h"
+    "cuda/CudaResources.cpp"
+    "cuda/CudaTypes.h"
+    "cudaPipelines/CudaMipPipeline.h"
+    "cudaPipelines/CudaMipPipeline.cu"
 )
 
 add_custom_command(TARGET DicomEngine POST_BUILD
@@ -110,7 +123,7 @@ Vulkan::Vulkan
 gdcmMSFF glfw 
 GPUOpen::VulkanMemoryAllocator
 imgui::imgui
-"C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.4/lib/x64/cuda.lib"
-"C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.4/lib/x64/cudart.lib"
+CUDA::cudart
+CUDA::cuda_driver
 )
 

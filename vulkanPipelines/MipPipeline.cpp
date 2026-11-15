@@ -1,4 +1,4 @@
-#include <pipelines/MipPipeline.h>
+#include <vulkanPipelines/MipPipeline.h>
 #include <array>
 
 MipPipeline::MipPipeline(VulkanDevice& vulkanDevice,

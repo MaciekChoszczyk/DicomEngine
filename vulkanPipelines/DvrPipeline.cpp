@@ -1,4 +1,4 @@
-#include <pipelines/DvrPipeline.h>
+#include <vulkanPipelines/DvrPipeline.h>
 #include <array>
 
 DvrPipeline::DvrPipeline(VulkanDevice& vulkanDevice,

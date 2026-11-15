@@ -4,7 +4,7 @@
 
 
 DicomEngine::DicomEngine()
-	: vulkanWindow(2560, 1800, "DicomEngine"),
+	: vulkanWindow(1920, 1080, "DicomEngine"),
 	vulkanDevice(vulkanWindow) {
 
 	inputManager.init(vulkanWindow.getGLFWwindow());
@@ -26,6 +26,8 @@ DicomEngine::DicomEngine()
 
 	createTransferFunctionTextureImage();
 	createTransferFunctionTextureSampler();
+
+	runCudaSmokeTest();
 
 	//<>
 	//createDescriptorPool();

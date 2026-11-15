@@ -24,9 +24,10 @@
 
 #include <DicomLoader.h>
 
-#include <pipelines/MipPipeline.h>
-#include <pipelines/DvrPipeline.h>
-#include <pipelines/PathTraceRawPipeline.h>
+#include <vulkanPipelines/MipPipeline.h>
+#include <vulkanPipelines/DvrPipeline.h>
+#include <vulkanPipelines/PathTraceRawPipeline.h>
+#include <cudaPipelines/CudaTestKernel.cuh>	
 
 #include <vector>
 

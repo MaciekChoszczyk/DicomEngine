@@ -8,9 +8,10 @@ struct CudaFrameContext {
 	cudaTextureObject_t volumeTex3D = 0;
 	cudaTextureObject_t tfTex1d = 0;
 
-	float4* d_outputRGBA = nullptr;
+	cudaSurfaceObject_t outputSurface = 0;
 	uint32_t width = 0;
 	uint32_t height = 0;
+	float time = 0.0f;
 
 	WindowingPushConstant pc{};
 };

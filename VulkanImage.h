@@ -30,6 +30,10 @@ public:
 	VkImageView getImageView() const { return imageView; }
 	VkFormat getFormat() const { return format; }
 
+	uint32_t getWidth() const { return width; }
+	uint32_t getHeight() const { return height; }
+	uint32_t getDepth() const { return depth; }
+
 	void transitionLayout(VkImageLayout oldLayout, VkImageLayout newLayout);
 	void copyFromBuffer(VkBuffer buffer);
 

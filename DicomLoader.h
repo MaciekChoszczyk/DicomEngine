@@ -2,6 +2,7 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <VulkanTypes.h>
 
 class DicomLoader {
 public:
@@ -26,4 +27,6 @@ public:
 	static bool LoadFile(const std::string& filePath, VolumeData& outVolume);
 	
 	static bool LoadDirectory(const std::string& directoryPath, VolumeData& outVolume);
+	static bool LoadJp2Directory(const std::string& directoryPath, VolumeData& outVolume, double voxelSpacingMm = 0.016936);
+	static bool LoadNiftiFile(const std::string& filePath, VolumeData& outVolume);
 };

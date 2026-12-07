@@ -19,7 +19,11 @@ struct WindowingPushConstant {
     float time; // 4
     uint32_t frameIndex; // 4
     uint32_t renderMode; // 4
-    float padding[14]; // 120
+    uint32_t clipFlags; // 4
+    glm::vec4 clipOffsets; // 16
+    float morphFactor;
+
+    float padding[8]; // 36
     // 
 };
 
@@ -36,4 +40,8 @@ struct UIState {
 
 	bool windowingChanged = false;
     bool tfChanged = false;
+
+    std::vector<float> huHistogram;
+    float histMinHU = -1024.0f;
+    float histMaxHU = 3072.0f;
 };

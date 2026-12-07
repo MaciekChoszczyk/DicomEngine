@@ -22,12 +22,14 @@ layout(push_constant) uniform PushConstants {
     float padding[14];
 } pc;
 
+const float PI = 3.14159265359;
+
 uint wangHash(inout uint seed) {
-    seed = uint(seed ^ uint(61)) ^ uint(seed >> uint(16));
-    seed *= uint(9);
-    seed = seed ^ (seed >> 4);
-    seed *= uint(0x27d4eb2d);
-    seed = seed ^ (seed >> 15);
+    seed = (seed ^ 61u) ^ (seed >> 16u);
+    seed *= 9u;
+    seed = seed ^ (seed >> 4u);
+    seed *= 0x27d4eb2du;
+    seed = seed ^ (seed >> 15u);
     return seed;
 }
 
@@ -35,6 +37,26 @@ float rand(inout uint seed) {
     return float(wangHash(seed)) / 4294967296.0;
 }
 
+void createOrthonormalBasis(vec3 n, out vec3 tangent, out vec3 bitangent) {
+    vec3 up = abs(n.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+    tangent = normalize(cross(up, n));
+    bitangent = cross(n, tangent);
+}
+
+// Próbkowanie kosinusowe półsfery (dla odbić powierzchniowych)
+vec3 sampleCosineHemisphere(vec3 normal, inout uint seed) {
+    float r1 = rand(seed);
+    float r2 = rand(seed);
+    float phi = 2.0 * PI * r1;
+    float cosTheta = sqrt(1.0 - r2);
+    float sinTheta = sqrt(r2);
+
+    vec3 t, b;
+    createOrthonormalBasis(normal, t, b);
+    return normalize(t * (cos(phi) * sinTheta) + b * (sin(phi) * sinTheta) + normal * cosTheta);
+}
+
+// Funkcja fazowa Henyey-Greensteina (dla rozpraszania objętościowego wewnątrz tkanek)
 vec3 sampleHG(vec3 dir, float g, inout uint seed) {
     float xi1 = rand(seed);
     float xi2 = rand(seed);
@@ -48,18 +70,39 @@ vec3 sampleHG(vec3 dir, float g, inout uint seed) {
     }
 
     float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
-    float phi = 6.28318530718 * xi2;
+    float phi = 2.0 * PI * xi2;
 
-    vec3 v1 = abs(dir.x) > 0.1 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-    vec3 v2 = normalize(cross(dir, v1));
-    vec3 v3 = cross(v2, dir);
+    vec3 t, b;
+    createOrthonormalBasis(dir, t, b);
+    return normalize(sinTheta * cos(phi) * t + sinTheta * sin(phi) * b + cosTheta * dir);
+}
 
-    return normalize(sinTheta * cos(phi) * v2 + sinTheta * sin(phi) * v3 + cosTheta * dir);
+// Specular GGX (mokry połysk na tkankach i kościach)
+float evalGGX(vec3 N, vec3 V, vec3 L, float roughness) {
+    vec3 H = normalize(V + L);
+    float NdotH = max(dot(N, H), 0.0);
+    float NdotV = max(dot(N, V), 0.001);
+    float NdotL = max(dot(N, L), 0.001);
+
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float denom = (NdotH * NdotH * (a2 - 1.0) + 1.0);
+    float D = a2 / max(PI * denom * denom, 0.00001);
+
+    float k = (roughness + 1.0);
+    k = (k * k) / 8.0;
+    float G1V = NdotV / (NdotV * (1.0 - k) + k);
+    float G1L = NdotL / (NdotL * (1.0 - k) + k);
+
+    // Fresnel (F0 = 0.04 dla tkanek biologicznych)
+    float VdotH = max(dot(V, H), 0.0);
+    float F = 0.04 + 0.96 * pow(1.0 - VdotH, 5.0);
+
+    return (D * G1V * G1L * F) / (4.0 * NdotV * NdotL);
 }
 
 bool intersectBox(vec3 rayOrigin, vec3 rayDir, vec3 boxMin, vec3 boxMax, out float tNear, out float tFar) {
     vec3 invDir = 1.0 / rayDir;
-
     vec3 t0 = (boxMin - rayOrigin) * invDir;
     vec3 t1 = (boxMax - rayOrigin) * invDir;
 
@@ -76,11 +119,11 @@ struct TissueSample {
     float extinction;
     vec3 albedo;
     float g;
+    float roughness;
 };
 
 float sampleRawHU(vec3 tc) {
     float raw = texture(volumeData, tc).r * 65535.0;
-    
     if (raw > 32767.0 && pc.rescaleIntercept >= -100.0) {
         raw -= 65536.0;
     }
@@ -91,59 +134,69 @@ TissueSample sampleTissue(vec3 worldPos, vec3 boxMin, vec3 boxMax) {
     TissueSample tissue;
     tissue.extinction = 0.0;
     tissue.albedo = vec3(0.0);
-    tissue.g = 0.0;
+    tissue.g = 0.35;
+    tissue.roughness = 0.45;
 
     vec3 tc = (worldPos - boxMin) / (boxMax - boxMin);
     tc.y = 1.0 - tc.y;
 
-    if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0))) || tc.y > 0.75) {
-        return tissue;
-    }
-
-    vec2 cylinderXY = tc.xy * 2.0 - 1.0;
-    if (dot(cylinderXY, cylinderXY) > 0.96) {
+    if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0)))) {
         return tissue;
     }
 
     float hu = sampleRawHU(tc);
+    float safeWidth = max(pc.windowWidth, 1.0);
+    float windowMin = pc.windowCenter - (safeWidth * 0.5);
+    float windowMax = pc.windowCenter + (safeWidth * 0.5);
 
-    // Identyczny windowing jak w DVR:
-    float windowMin = pc.windowCenter - (pc.windowWidth * 0.5);
-    float windowMax = pc.windowCenter + (pc.windowWidth * 0.5);
-
-    // Odrzucenie wokseli spoza wybranego przedziału Center/Width
     if (hu < windowMin || hu > windowMax) {
         return tissue;
     }
 
-    // Normalizacja względem Window Center i Width
-    float normHU = clamp((hu - windowMin) / max(pc.windowWidth, 1.0), 0.0, 1.0);
-
-    // Próbkowanie Transfer Function zinterpolowanej z ImGui
+    float normHU = clamp((hu - windowMin) / safeWidth, 0.0, 1.0);
     vec4 tf = texture(tfData, vec2(normHU, 0.5));
 
-    if (tf.a < 0.001) {
+    if (tf.a < 0.002) {
         return tissue;
     }
 
-    // Skalowanie ekstynkcji pod kątem Woodcock Trackingu
-    tissue.extinction = tf.a * 80.0;
-    tissue.albedo = tf.rgb;
+    // Wysoka ekstynkcja -> twarde struktury zamiast rozmytej mgły
+    tissue.extinction = pow(tf.a, 1.35) * 320.0;
 
-    // Anizotropia rozpraszania Henyey-Greensteina:
-    // Tkanki miękkie rozpraszają mocno w przód (g=0.8), gęsta kość bardziej izotropowo (g=0.45)
-    float boneFactor = smoothstep(windowMin + 0.3 * pc.windowWidth, windowMin + 0.7 * pc.windowWidth, hu);
-    tissue.g = mix(0.80, 0.45, boneFactor);
+    // Konwersja z przestrzeni sRGB (ImGui) do przestrzeni liniowej
+    tissue.albedo = pow(clamp(tf.rgb, 0.0, 1.0), vec3(2.2));
+
+    // Bardziej gęste tkanki mają mniejszą anizotropię i mniejszą chropowatość (lekki mokry połysk)
+    tissue.g = mix(0.55, 0.15, normHU);
+    tissue.roughness = mix(0.55, 0.32, normHU);
 
     return tissue;
 }
 
 float getExtinctionOnly(vec3 worldPos, vec3 boxMin, vec3 boxMax) {
-    return sampleTissue(worldPos, boxMin, boxMax).extinction;
+    vec3 tc = (worldPos - boxMin) / (boxMax - boxMin);
+    tc.y = 1.0 - tc.y;
+
+    if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0)))) {
+        return 0.0;
+    }
+
+    float hu = sampleRawHU(tc);
+    float safeWidth = max(pc.windowWidth, 1.0);
+    float windowMin = pc.windowCenter - (safeWidth * 0.5);
+    float windowMax = pc.windowCenter + (safeWidth * 0.5);
+
+    if (hu < windowMin || hu > windowMax) {
+        return 0.0;
+    }
+
+    float normHU = clamp((hu - windowMin) / safeWidth, 0.0, 1.0);
+    float alpha = texture(tfData, vec2(normHU, 0.5)).a;
+    return (alpha < 0.002) ? 0.0 : pow(alpha, 1.35) * 320.0;
 }
 
-
-vec3 computeVolumeNormal(vec3 worldPos, vec3 boxMin, vec3 boxMax, vec3 stepVec) {
+// Gradient normalizowany względem windowWidth (działa tak samo dla CT jak i HiP-CT)
+vec3 computeVolumeGradient(vec3 worldPos, vec3 boxMin, vec3 boxMax, vec3 stepVec) {
     vec3 tc = (worldPos - boxMin) / (boxMax - boxMin);
     tc.y = 1.0 - tc.y;
 
@@ -151,7 +204,26 @@ vec3 computeVolumeNormal(vec3 worldPos, vec3 boxMin, vec3 boxMax, vec3 stepVec) 
     float dy = sampleRawHU(tc + vec3(0.0, stepVec.y, 0.0)) - sampleRawHU(tc - vec3(0.0, stepVec.y, 0.0));
     float dz = sampleRawHU(tc + vec3(0.0, 0.0, stepVec.z)) - sampleRawHU(tc - vec3(0.0, 0.0, stepVec.z));
 
-    return vec3(-dx, dy, -dz);
+    return vec3(-dx, dy, -dz) / max(pc.windowWidth, 1.0);
+}
+
+// Studyjne oświetlenie otoczenia (ciepła góra/przód, chłodny kontrowy tył/dół)
+vec3 evalStudioEnvironment(vec3 dir) {
+    float up = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 skyWarm = vec3(0.42, 0.39, 0.36);
+    vec3 rimCool = vec3(0.14, 0.18, 0.24);
+    float backRim = pow(clamp(dot(dir, normalize(vec3(-0.6, 0.4, -0.7))), 0.0, 1.0), 4.0);
+    return mix(rimCool, skyWarm, up) + vec3(0.28, 0.34, 0.42) * backRim;
+}
+
+// ACES Filmic Tone Mapping
+vec3 acesToneMap(vec3 x) {
+    float a = 2.51;
+    float b = 0.03;
+    float c = 2.43;
+    float d = 0.59;
+    float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
 void main() {
@@ -162,17 +234,16 @@ void main() {
         return;
     }
 
-    const int SAMPLES_PER_FRAME = 4;
+    const int SAMPLES_PER_FRAME = 2;
+    const float SIGMA_MAX = 320.0;
 
-   
     vec3 boxMin = -pc.volumeScale.xyz * 0.5;
     vec3 boxMax = pc.volumeScale.xyz * 0.5;
     vec3 texelSize = 1.0 / vec3(textureSize(volumeData, 0));
 
-    const float SIGMA_MAX = 100.0;
-    const vec3 LIGHT_DIR = normalize(vec3(0.5, 0.8, 0.4));
-    const vec3 LIGHT_COLOR = vec3(1.6, 1.5, 1.38);
-    const vec3 AMBIENT_LIGHT = vec3(0.12, 0.12, 0.14);
+    // Dwa światła studyjne: główne kluczowe + miękkie wypełniające z boku
+    const vec3 KEY_LIGHT_DIR   = normalize(vec3(0.55, 0.75, 0.45));
+    const vec3 KEY_LIGHT_COLOR = vec3(2.4, 2.25, 2.05);
 
     vec3 frameRadiance = vec3(0.0);
 
@@ -192,7 +263,6 @@ void main() {
 
         float tNear, tFar;
         if (!intersectBox(rayOrigin, rayDir, boxMin, boxMax, tNear, tFar)) {
-            
             continue;
         }
         tNear = max(tNear, 0.0);
@@ -202,19 +272,20 @@ void main() {
         vec3 currentPos = rayOrigin + rayDir * tNear;
         vec3 currentDir = rayDir;
 
-        const int MAX_BOUNCES = 3;
+        const int MAX_BOUNCES = 4;
 
         for (int bounce = 0; bounce < MAX_BOUNCES; ++bounce) {
             float bNear, bFar;
             if (!intersectBox(currentPos, currentDir, boxMin, boxMax, bNear, bFar)) {
                 break;
             }
-            float t = max(bNear, 0.001);
+            float t = max(bNear, 0.0005);
 
             bool hit = false;
             TissueSample hitTissue;
 
-            for (int step = 0; step < 180; ++step) {
+            // Delta Tracking (Woodcock)
+            for (int step = 0; step < 320; ++step) {
                 float xi = rand(seed);
                 t -= log(max(xi, 0.00001)) / SIGMA_MAX;
 
@@ -234,49 +305,64 @@ void main() {
             }
 
             if (!hit) {
-                
+                // Promień uciekł z wolumenu po minimum 1 odbiciu -> oświetlenie ze studia HDRI
                 if (bounce > 0) {
-                    sampleRadiance += throughput * AMBIENT_LIGHT;
+                    sampleRadiance += throughput * evalStudioEnvironment(currentDir);
                 }
                 break;
             }
 
-           
-            vec3 grad = computeVolumeNormal(currentPos, boxMin, boxMax, texelSize);
+            // Obliczenie normalnej powierzchni i współczynnika granicy fazowej
+            vec3 grad = computeVolumeGradient(currentPos, boxMin, boxMax, texelSize * 1.25);
             float gradMag = length(grad);
-            float surfaceFactor = clamp((gradMag - 10.0) / 150.0, 0.0, 1.0);
-            vec3 normal = (gradMag > 0.001) ? (grad / gradMag) : -currentDir;
-            if (dot(normal, -currentDir) < 0.0) normal = -normal;
+            float surfaceFactor = clamp(gradMag * 18.0, 0.0, 1.0);
 
-          
+            vec3 viewDir = -currentDir;
+            vec3 normal = (gradMag > 0.0001) ? (grad / gradMag) : viewDir;
+            if (dot(normal, viewDir) < 0.0) normal = -normal;
+
+            // Next Event Estimation (NEE) - miękkie, fizyczne cienie przez Ratio Tracking
             float sNear, sFar;
-            if (intersectBox(currentPos, LIGHT_DIR, boxMin, boxMax, sNear, sFar)) {
-                float shadowDist = max(sFar, 0.0);
-                float stepLen = shadowDist / 20.0;
-                float shadowT = 0.002 + stepLen * rand(seed); 
-                float opticalDepth = 0.0;
+            if (intersectBox(currentPos, KEY_LIGHT_DIR, boxMin, boxMax, sNear, sFar)) {
+                float transmittance = 1.0;
+                float st = 0.0015;
+                float maxShadowDist = min(sFar, 0.65);
 
-                for (int s = 0; s < 20; ++s) {
-                    opticalDepth += getExtinctionOnly(currentPos + LIGHT_DIR * shadowT, boxMin, boxMax) * stepLen;
-                    shadowT += stepLen;
+                for (int s = 0; s < 48; ++s) {
+                    st -= log(max(rand(seed), 0.00001)) / SIGMA_MAX;
+                    if (st >= maxShadowDist) break;
+
+                    float ext = getExtinctionOnly(currentPos + KEY_LIGHT_DIR * st, boxMin, boxMax);
+                    transmittance *= (1.0 - clamp(ext / SIGMA_MAX, 0.0, 1.0));
+                    if (transmittance < 0.01) {
+                        transmittance = 0.0;
+                        break;
+                    }
                 }
 
-                vec3 directLight = LIGHT_COLOR * exp(-opticalDepth);
+                if (transmittance > 0.001) {
+                    float NdotL = max(dot(normal, KEY_LIGHT_DIR), 0.0);
+                    float diffuse = mix(0.25, NdotL, surfaceFactor);
+                    float spec = evalGGX(normal, viewDir, KEY_LIGHT_DIR, hitTissue.roughness) * surfaceFactor * NdotL;
 
-               
-                float NdotL = max(dot(normal, LIGHT_DIR), 0.0);
-                vec3 halfVec = normalize(LIGHT_DIR - currentDir);
-                float spec = pow(max(dot(normal, halfVec), 0.0), 24.0) * surfaceFactor * 0.35;
-                float shading = mix(1.0, NdotL, surfaceFactor * 0.5);
-
-                sampleRadiance += throughput * (hitTissue.albedo * shading + vec3(spec)) * directLight;
+                    vec3 brdf = hitTissue.albedo * diffuse + vec3(spec);
+                    sampleRadiance += throughput * brdf * KEY_LIGHT_COLOR * transmittance;
+                }
             }
 
-            throughput *= hitTissue.albedo * 0.75;
-            currentDir = sampleHG(currentDir, hitTissue.g, seed);
+            // Wybór kolejnego kierunku: odbicie powierzchniowe vs rozpraszanie objętościowe
+            throughput *= hitTissue.albedo * 0.82;
+            if (rand(seed) < surfaceFactor * 0.75) {
+                currentDir = sampleCosineHemisphere(normal, seed);
+            } else {
+                currentDir = sampleHG(currentDir, hitTissue.g, seed);
+            }
 
-            if (max(throughput.r, max(throughput.g, throughput.b)) < 0.02) {
-                break;
+            // Russian Roulette
+            float p = max(throughput.r, max(throughput.g, throughput.b));
+            if (bounce > 1) {
+                if (rand(seed) > p) break;
+                throughput /= max(p, 0.05);
             }
         }
 
@@ -285,7 +371,6 @@ void main() {
 
     frameRadiance /= float(SAMPLES_PER_FRAME);
 
-    //acum
     vec3 finalColor;
     if (pc.frameIndex == 0) {
         imageStore(accumImage, pixelCoord, vec4(frameRadiance, 1.0));
@@ -297,8 +382,7 @@ void main() {
         finalColor = accumulated;
     }
 
-  
-    vec3 mapped = finalColor / (finalColor + vec3(1.0));
+    vec3 mapped = acesToneMap(finalColor * 1.15);
     mapped = pow(mapped, vec3(1.0 / 2.2));
 
     imageStore(outputImage, pixelCoord, vec4(mapped, 1.0));

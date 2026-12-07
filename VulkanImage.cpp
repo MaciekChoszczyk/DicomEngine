@@ -47,6 +47,7 @@ VulkanImage::VulkanImage(VulkanDevice& device, uint32_t width, uint32_t height, 
 
 		VkMemoryRequirements memReqs;
 		vkGetImageMemoryRequirements(vulkanDevice.getDevice(), image, &memReqs);
+		m_allocationSize = memReqs.size;
 
 		VkExportMemoryAllocateInfoKHR exportAllocInfo{};
 		exportAllocInfo.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO_KHR;

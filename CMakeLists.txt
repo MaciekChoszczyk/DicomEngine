@@ -8,16 +8,15 @@ endif()
 
 project ("DicomEngine" VERSION 1.0.0 LANGUAGES CXX CUDA)
 
-
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
 set(CMAKE_CUDA_STANDARD 20)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 set(CMAKE_CUDA_ARCHITECTURES native)
 
 find_package(Vulkan REQUIRED)
 find_package(GDCM REQUIRED)
+find_package(OpenJPEG REQUIRED)
 find_package(glfw3 CONFIG REQUIRED)
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
@@ -36,6 +35,7 @@ set(SHADERS
 )
 
 set(SPV_SHADERS "")
+
 foreach(SHADER ${SHADERS})
     get_filename_component(SHADER_NAME ${SHADER} NAME)
     set(SPIRV_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/${SHADER_NAME}.spv")
@@ -47,6 +47,7 @@ foreach(SHADER ${SHADERS})
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${SHADER}"
         COMMENT "Compiling shader: ${SHADER} -> ${SPIRV_OUTPUT}"
     )
+    
     list(APPEND SPV_SHADERS ${SPIRV_OUTPUT})
 endforeach()
 
@@ -96,13 +97,13 @@ add_executable(DicomEngine
     "vulkanPipelines/PathTraceRawPipeline.h"
     "vulkanPipelines/PathTraceRawPipeline.cpp"
     "cudaPipelines/ICudaVolumePipeline.h"
-    "cudaPipelines/CudaTestKernel.cuh"
-    "cudaPipelines/CudaTestKernel.cu"
     "cuda/CudaResources.h"
     "cuda/CudaResources.cpp"
     "cuda/CudaTypes.h"
     "cudaPipelines/CudaMipPipeline.h"
     "cudaPipelines/CudaMipPipeline.cu"
+    "cudaPipelines/CudaPathTracingPipeline.h"
+    "cudaPipelines/CudaPathTracingPipeline.cu"
 )
 
 add_custom_command(TARGET DicomEngine POST_BUILD
@@ -118,12 +119,14 @@ target_include_directories(DicomEngine PRIVATE
     "C:/ProgramData/NVIDIA Corporation/OptiX SDK 9.1.0/include"
     "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.4/include"
 )
-target_link_libraries(DicomEngine PUBLIC 
-Vulkan::Vulkan 
-gdcmMSFF glfw 
-GPUOpen::VulkanMemoryAllocator
-imgui::imgui
-CUDA::cudart
-CUDA::cuda_driver
-)
 
+target_link_libraries(DicomEngine PUBLIC 
+    Vulkan::Vulkan 
+    gdcmMSFF 
+    openjp2
+    glfw 
+    GPUOpen::VulkanMemoryAllocator
+    imgui::imgui
+    CUDA::cudart
+    CUDA::cuda_driver
+)

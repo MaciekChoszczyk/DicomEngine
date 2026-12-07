@@ -33,6 +33,7 @@ public:
 	uint32_t getWidth() const { return width; }
 	uint32_t getHeight() const { return height; }
 	uint32_t getDepth() const { return depth; }
+	VkDeviceSize getAllocationSize() const { return m_allocationSize; }
 
 	void transitionLayout(VkImageLayout oldLayout, VkImageLayout newLayout);
 	void copyFromBuffer(VkBuffer buffer);
@@ -44,6 +45,7 @@ private:
 	VkImage image = VK_NULL_HANDLE;
 	VmaAllocation  allocation = VK_NULL_HANDLE;
 	VkImageView imageView = VK_NULL_HANDLE;
+	VkDeviceSize m_allocationSize = 0;
 
 	VkFormat format;
 	VkImageLayout currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;

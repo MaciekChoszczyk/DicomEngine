@@ -5,3 +5,4 @@ build/
 *.rdc
 *.ngfx-capture
 vcpkg_installed/
+build_vs/

@@ -1,4 +1,5 @@
-﻿#pragma once
+﻿
+#pragma once
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -27,7 +28,10 @@
 #include <vulkanPipelines/MipPipeline.h>
 #include <vulkanPipelines/DvrPipeline.h>
 #include <vulkanPipelines/PathTraceRawPipeline.h>
-#include <cudaPipelines/CudaTestKernel.cuh>	
+
+#include <cudaPipelines/CudaMipPipeline.h>
+#include <cuda/CudaResources.h>
+#include <cudaPipelines/CudaPathTracingPipeline.h>
 
 #include <vector>
 
@@ -35,7 +39,9 @@ enum class RenderMode {
 	Mip = 0,
 	Dvr = 1,
 	PathTrace = 2,
-	Count = 3,
+	CudaMip = 3,
+	CudaPathTrace = 4,
+	Count = 5,
 };
 
 class DicomEngine {
@@ -103,6 +109,13 @@ private:
 	std::unique_ptr<VulkanImage> flowImage;
 	CUdeviceptr d_denoiserFlow = 0;
 	cudaExternalMemory_t cudaExtMemFlow = nullptr;
+
+	std::unique_ptr<VulkanImage> cudaOutputImage;
+	std::unique_ptr<CudaResources> cudaResources;
+	std::unique_ptr<CudaMipPipeline> cudaMipPipeline;
+
+	std::unique_ptr<CudaPathTracingPipeline> cudaPathTracingPipeline;
+
 	glm::mat4 prevViewProjMatrix{ 1.0f }; 
 
 	//void createVertexBuffers();
@@ -125,6 +138,8 @@ private:
 
 	std::vector<std::unique_ptr<IVolumePipeline>> volumePipelines;
 	RenderMode currentRenderMode = RenderMode::Dvr;
+
+	std::vector<float> volumeHistogram;
 
 	std::vector<TFControlPoint> tfPoints = {
 		{ 0.0f,  0.0f, glm::vec3(0.0f, 0.0f, 0.0f) },          

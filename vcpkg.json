@@ -4,6 +4,7 @@
   "builtin-baseline": "51175adca38d209479bc0e854ede296b1151369d",
   "dependencies": [
     "gdcm",
+    "openjpeg",
     "glfw3",
     "glm",
     "vulkan-memory-allocator",

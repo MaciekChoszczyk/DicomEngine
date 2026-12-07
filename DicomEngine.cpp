@@ -1,10 +1,50 @@
 ﻿#include "DicomEngine.h"
 #include <iostream>
 
+static void computeVolumeHistogram(const DicomLoader::VolumeData& volume, std::vector<float>& outHistogram, int numBins = 1024) {
+	if (volume.pixelData.size() < 2) return;
 
+	const size_t voxelCount = volume.pixelData.size() / sizeof(uint16_t);
+	const uint16_t* rawPixels = reinterpret_cast<const uint16_t*>(volume.pixelData.data());
+
+	const float minHU = -1024.0f;
+	const float maxHU = 3072.0f;
+	const float range = maxHU - minHU;
+
+	std::vector<uint32_t> counts(numBins, 0);
+	const float slope = static_cast<float>(volume.rescaleSlope);
+	const float intercept = static_cast<float>(volume.rescaleIntercept);
+	const bool isSigned = (intercept >= -100.0f);
+
+	for (size_t i = 0; i < voxelCount; ++i) {
+		float raw = static_cast<float>(rawPixels[i]);
+		if (isSigned && raw > 32767.0f) {
+			raw -= 65536.0f;
+		}
+
+		float hu = raw * slope + intercept;
+		if (hu < minHU || hu > maxHU) continue;
+
+		float t = (hu - minHU) / range;
+		int bin = std::clamp(static_cast<int>(t * (numBins - 1)), 0, numBins - 1);
+		counts[bin]++;
+	}
+
+	int startBin = static_cast<int>(((-950.0f - minHU) / range) * numBins);
+	uint32_t maxCount = 1;
+	for (int i = std::max(0, startBin); i < numBins; ++i) {
+		maxCount = std::max(maxCount, counts[i]);
+	}
+
+	outHistogram.resize(numBins);
+	const float logMax = std::log1p(static_cast<float>(maxCount));
+	for (int i = 0; i < numBins; ++i) {
+		outHistogram[i] = std::clamp(std::log1p(static_cast<float>(counts[i])) / logMax, 0.0f, 1.0f);
+	}
+}
 
 DicomEngine::DicomEngine()
-	: vulkanWindow(1920, 1080, "DicomEngine"),
+	: vulkanWindow(2560, 1800, "DicomEngine"),
 	vulkanDevice(vulkanWindow) {
 
 	inputManager.init(vulkanWindow.getGLFWwindow());
@@ -21,13 +61,15 @@ DicomEngine::DicomEngine()
 
 	camera = std::make_unique<FlyCamera>(glm::vec3(0.0f, 0.0f, 2.5f));
 
+
+	cudaResources = std::make_unique<CudaResources>();
+
 	createDicomVolumeTextureImage();
 	createDicomVolumeTextureSampler();
 
 	createTransferFunctionTextureImage();
 	createTransferFunctionTextureSampler();
 
-	runCudaSmokeTest();
 
 	//<>
 	//createDescriptorPool();
@@ -62,11 +104,39 @@ DicomEngine::DicomEngine()
 		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
 	);
 
+	uint32_t width = vulkanSwapChain->getExtent().width;
+	uint32_t height = vulkanSwapChain->getExtent().height;
+
+	cudaOutputImage = std::make_unique<VulkanImage>(
+		vulkanDevice,
+		width,
+		height,
+		VK_FORMAT_R32G32B32A32_SFLOAT,
+		VK_IMAGE_TILING_OPTIMAL,
+		VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+		VMA_MEMORY_USAGE_GPU_ONLY,
+		VK_IMAGE_ASPECT_COLOR_BIT,
+		1,
+		true // isExportable = true
+	);
+
+	cudaOutputImage->transitionLayout(
+		VK_IMAGE_LAYOUT_UNDEFINED,
+		VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+	);
+
+	cudaResources->bindOutputImage(cudaOutputImage->getWin32Handle(), cudaOutputImage->getAllocationSize(), width, height);
+	cudaMipPipeline = std::make_unique<CudaMipPipeline>();
+	cudaPathTracingPipeline = std::make_unique<CudaPathTracingPipeline>();
+
 }
 
 DicomEngine::~DicomEngine() noexcept {
 
 	vkDeviceWaitIdle(vulkanDevice.getDevice());
+
+	cudaResources.reset();
+	cudaOutputImage.reset();
 
 	//if (d_denoiserOutput) {
 	//	cudaFree(reinterpret_cast<void*>(d_denoiserOutput));
@@ -137,13 +207,24 @@ void DicomEngine::run() {
 			currentRenderMode = RenderMode::Mip;
 		}
 
+		if (inputManager.isKeyPressed(GLFW_KEY_4)) {
+			currentRenderMode = RenderMode::CudaMip;
+		}
+
+		if (inputManager.isKeyPressed(GLFW_KEY_5)) {
+			currentRenderMode = RenderMode::CudaPathTrace;
+			frameIndex = 0; 
+		}
+
+		VkImage sourceImageToBlit = VK_NULL_HANDLE;
+
 		auto& activePipeline = volumePipelines[static_cast<size_t>(currentRenderMode)];
 
 		auto commandBuffer = vulkanRenderer->beginFrame();
 		if (commandBuffer != VK_NULL_HANDLE) {
 			VkExtent2D extent = vulkanSwapChain->getExtent();
 			float aspectRatio = static_cast<float>(extent.width) / static_cast<float>(extent.height);
-			glm::mat4 proj = glm::perspective(glm::radians(45.0f), aspectRatio, 0.1f, 100.0f);
+			glm::mat4 proj = glm::perspective(glm::radians(45.0f), aspectRatio, 0.002f, 100.0f);
 			proj[1][1] *= -1.0f;
 
 			glm::mat4 view = camera->getViewMatrix();
@@ -151,8 +232,6 @@ void DicomEngine::run() {
 			if (view != prevViewMatrix) {
 				frameIndex = 0;
 				prevViewMatrix = view;
-			} else {
-				frameIndex++;
 			}
 
 			glm::mat4 viewProj = proj * view;
@@ -165,7 +244,43 @@ void DicomEngine::run() {
 			pushConstants.frameIndex = frameIndex;
 			pushConstants.renderMode = isMoving ? 6 : 1;
 
-			activePipeline->recordCompute(commandBuffer, pushConstants);
+			//
+			/////
+
+			VkImage sourceImageToBlit = VK_NULL_HANDLE;
+
+			if (currentRenderMode == RenderMode::CudaMip || currentRenderMode == RenderMode::CudaPathTrace) {
+				CudaFrameContext cudaCtx{};
+				cudaCtx.stream = cudaResources->getStream();
+				cudaCtx.outputSurface = cudaResources->getOutputSurface();
+				cudaCtx.width = extent.width;
+				cudaCtx.height = extent.height;
+				cudaCtx.time = currentTime;
+				cudaCtx.pc = pushConstants;
+				cudaCtx.volumeTex3D = cudaResources->getVolumeTexture();
+				cudaCtx.tfTex1d = cudaResources->getTransferFunctionTexture();
+
+				uint32_t anyMorph = (256u | 1024u | 2048u);
+				if ((pushConstants.clipFlags & anyMorph) != 0u && (pushConstants.clipFlags & 512u) != 0u) {
+					pushConstants.morphFactor = 0.5f - 0.5f * cosf(currentTime * 1.4f);
+					frameIndex = 0;
+					pushConstants.frameIndex = 0;
+				}
+
+				if (currentRenderMode == RenderMode::CudaMip) {
+					cudaMipPipeline->render(cudaCtx);
+				} else {
+					cudaPathTracingPipeline->render(cudaCtx);
+				}
+
+				cudaStreamSynchronize(cudaResources->getStream());
+				sourceImageToBlit = cudaOutputImage->getImage();
+			} else {
+				auto& activePipeline = volumePipelines[static_cast<size_t>(currentRenderMode)];
+				activePipeline->recordCompute(commandBuffer, pushConstants);
+				sourceImageToBlit = activePipeline->getOutputImage();
+			}
+
 			//dvrPipeline->recordCompute(commandBuffer, pushConstants);
 
 			//// Compute pass <>
@@ -280,7 +395,7 @@ void DicomEngine::run() {
 
 			vkCmdBlitImage(
 				commandBuffer,
-				activePipeline->getOutputImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+				sourceImageToBlit, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 				//dvrPipeline->getOutputImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 				currentSwapImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
 				1, &blitRegion,
@@ -304,12 +419,15 @@ void DicomEngine::run() {
 
 			vulkanRenderer->beginSwapChainRenderPass(commandBuffer, *vulkanRenderPass, *vulkanFramebuffers);
 
+			frameIndex++;
+
 			if (vulkanUI) {
 
 				UIState state{};
 				state.sampleCount = frameIndex;
 				state.currentFPS = ImGui::GetIO().Framerate;
 				state.pushConstants = this->pushConstants;
+				state.huHistogram = this->volumeHistogram;
 
 				vulkanUI->beginFrame();
 				vulkanUI->renderUI(state, tfPoints);
@@ -386,9 +504,40 @@ void DicomEngine::createDicomVolumeTextureImage() {
 	//D:\Dicom\varepop_apollo\AP-26JK\94774\82144
 	// 
 	//D:/Dicom/varepop_apollo/AP-V7RJ/1976-11-20-CT THORAX WO CONT-54647/8-ST   Vol. 0.5-98091
-	if (!DicomLoader::LoadDirectory("D:/Dicom/covid_19_ny_sbu/A729169/1900-12-31-CT CHEST PULMONARY ANGIO WITH IV CON-34628/8-CTA 0.5 CE-30001", volume)) {
+
+	//D:/Dicom/nsclc_radiogenomics/AMC-015/69413/68007
+
+	//NIFT
+	//"D:/Dicom/drive-download-20261128T132009Z-1-001/0c7100e48b20.nii/0c7100e48b20.nii"
+	//"D:/Dicom/drive-download-20261128T132009Z-1-001/5bdf4834dadb.nii/5bdf4834dadb.nii"
+	//"D:/Dicom/drive-download-20261128T132009Z-1-001/3201d045d775.nii/3201d045d775.nii"
+
+	//"D:/Dicom/drive-download-20261128T131926Z-1-001/6a8ffc45e8e9.nii/6a8ffc45e8e9.nii"
+	//"D:/Dicom/drive-download-20261128T131926Z-1-001/05343e7a6fa1.nii/05343e7a6fa1.nii"
+	//"D:/Dicom/drive-download-20261128T131926Z-1-001/afdd9a8e13f1.nii/afdd9a8e13f1.nii"
+
+	//if (!DicomLoader::LoadNiftiFile("D:/Dicom/drive-download-20261128T132009Z-1-001/5bdf4834dadb.nii/5bdf4834dadb.nii", volume)) {
+	//	throw std::runtime_error("Failed to load NIfTI file!");
+	//}
+
+	//D:/Dicom/soft_tissue_sarcoma/STS_019/2001-11-27-PET CT with registered MR-87913/2-CT IMAGES - ARMS - RESEARCH-13068
+	//D:/Dicom/cptac_stad/C3L-06423/2012-04-06-42581/7-Body 1.0 CE  1.0 abdomen CE-25512
+	//D:/Dicom/20261201_130031_001/CT
+	if (!DicomLoader::LoadDirectory("D:/Dicom/cptac_stad/C3L-06423/2012-04-06-42581/7-Body 1.0 CE  1.0 abdomen CE-25512", volume)) {
 		throw std::runtime_error("Failed to load DICOM file!");
 	}
+
+	//D:/Dicom/_28.128um_UCL-ZCR-2629_heart_complete-organ_pag-0.11_0.09_jp2_
+	// D:/Dicom/_16.936um_LADAF-2024-38_eye-left_complete-organ_jp2_
+	// D:/Dicom/_38.38um_A109_lung_complete-organ_pag-0.06_0.14_jp2_
+    // D:/Dicom/_76.76um_A109_lung_complete-organ_pag-0.06_0.14_jp2_
+
+
+	//if (!DicomLoader::LoadJp2Directory("D:/Dicom/_28.128um_UCL-ZCR-2629_heart_complete-organ_pag-0.11_0.09_jp2_", volume, 0.028128)) {
+	//	throw std::runtime_error("Failed to load JP2 volume!");
+	//}
+
+	computeVolumeHistogram(volume, this->volumeHistogram);
 
 	VkDeviceSize imageSize = volume.pixelData.size();
 
@@ -441,6 +590,10 @@ void DicomEngine::createDicomVolumeTextureImage() {
 	dicomImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 	dicomImage->copyFromBuffer(stagingBuffer.getBuffer());
 	dicomImage->transitionLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+	if (cudaResources) {
+		cudaResources->uploadVolume3D(volume.pixelData.data(), volume.width, volume.height, volume.depth);
+	}
 
 	//auto extent = vulkanSwapChain->getExtent();
 	/// optix need tiling linear but crashes cache hit todo find solution
@@ -670,6 +823,20 @@ void DicomEngine::updateTransferFunctionTexture(const std::vector<TFControlPoint
 	tfImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 	tfImage->copyFromBuffer(stagingBufferTF->getBuffer());
 	tfImage->transitionLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+	if (cudaResources) {
+		const uint32_t tfWidth = static_cast<uint32_t>(tfData.size() / 4);
+		std::vector<float4> tfFloatData(tfWidth);
+		for (uint32_t i = 0; i < tfWidth; ++i) {
+			tfFloatData[i] = make_float4(
+				tfData[i * 4 + 0] / 255.0f,
+				tfData[i * 4 + 1] / 255.0f,
+				tfData[i * 4 + 2] / 255.0f,
+				tfData[i * 4 + 3] / 255.0f
+			);
+		}
+		cudaResources->uploadTransferFunction1D(tfFloatData.data(), tfWidth);
+	}
 }
 
 void DicomEngine::createTransferFunctionTextureSampler() {

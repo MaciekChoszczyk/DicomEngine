@@ -5,55 +5,54 @@
 #include <optix_function_table_definition.h>
 
 static void optixLogCallback(unsigned int level, const char* tag, const char* message, void* /*cbdata*/) {
-	std::cout << "[OptiX " << tag << " Lvl " << level << "]: " << message << std::endl;
+	if (level <= 2) { // Logujemy tylko błędy i ostrzeżenia, żeby nie śmiecić w konsoli
+		std::cerr << "[OptiX " << tag << " Lvl " << level << "]: " << message << std::endl;
+	}
 }
 
 bool OptixDenoiserWrapper::init(uint32_t width, uint32_t height) {
+	destroy(); // Bezpieczne czyszczenie przy ewentualnym resize okna
+
 	m_width = width;
 	m_height = height;
 
-	if (cuInit(0) != CUDA_SUCCESS) {
-		std::cerr << "Failed to initialize CUDA." << std::endl;
-		return false;
+	// 1. Pobieramy istniejący kontekst CUDA utworzony przez silnik (nie tworzymy nowego!)
+	if (cuCtxGetCurrent(&m_cudaContext) != CUDA_SUCCESS || m_cudaContext == nullptr) {
+		// Fallback: jeśli kontekst nie był jeszcze przypięty do wątku, wymuszamy inicjalizację Runtime API
+		cudaFree(0);
+		if (cuCtxGetCurrent(&m_cudaContext) != CUDA_SUCCESS || m_cudaContext == nullptr) {
+			std::cerr << "[Denoiser] Brak aktywnego kontekstu CUDA!" << std::endl;
+			return false;
+		}
 	}
 
-	CUdevice cuDevice;
-	if (cuDeviceGet(&cuDevice, 0) != CUDA_SUCCESS) {
-		std::cerr << "Failed to get CUDA device." << std::endl;
-		return false;
-	}
-
-	if (cuCtxCreate(&m_cudaContext, nullptr, 0, cuDevice) != CUDA_SUCCESS) {
-		std::cerr << "Failed to create CUDA context." << std::endl;
-		return false;
-	}
-
-	cudaStreamCreate(&m_cudaStream);
-
+	// 2. Ładujemy tablicę funkcji sterownika OptiX (nvoptix.dll)
 	OptixResult res = optixInit();
 	if (res != OPTIX_SUCCESS) {
-		std::cerr << "Failed to initialize OptiX: " << res << std::endl;
+		std::cerr << "[Denoiser] Blad optixInit: " << res << std::endl;
 		return false;
 	}
 
 	OptixDeviceContextOptions options = {};
 	options.logCallbackFunction = optixLogCallback;
-	options.logCallbackLevel = 3;
+	options.logCallbackLevel = 2;
+
 	if (optixDeviceContextCreate(m_cudaContext, &options, &m_optixContext) != OPTIX_SUCCESS) {
-		std::cerr << "Failed to create OptiX device context." << std::endl;
+		std::cerr << "[Denoiser] Blad optixDeviceContextCreate." << std::endl;
 		return false;
 	}
 
+	// 3. Model HDR (przestrzenny U-Net dla liniowej radiancji bez wektorów ruchu)
 	OptixDenoiserOptions denoiserOpts = {};
-	denoiserOpts.guideAlbedo = 0; 
+	denoiserOpts.guideAlbedo = 1;
 	denoiserOpts.guideNormal = 1;
 
-	OptixDenoiserModelKind modelKind = OPTIX_DENOISER_MODEL_KIND_TEMPORAL;
-	if (optixDenoiserCreate(m_optixContext, modelKind, &denoiserOpts, &m_denoiser) != OPTIX_SUCCESS) {
-		std::cerr << "error optixDenoiserCreate." << std::endl;
+	if (optixDenoiserCreate(m_optixContext, OPTIX_DENOISER_MODEL_KIND_HDR, &denoiserOpts, &m_denoiser) != OPTIX_SUCCESS) {
+		std::cerr << "[Denoiser] Blad optixDenoiserCreate." << std::endl;
 		return false;
 	}
 
+	// 4. Alokacja pamięci roboczej (State + Scratch) w VRAM dla danej rozdzielczości
 	OptixDenoiserSizes sizes = {};
 	optixDenoiserComputeMemoryResources(m_denoiser, m_width, m_height, &sizes);
 	m_stateSize = sizes.stateSizeInBytes;
@@ -62,21 +61,19 @@ bool OptixDenoiserWrapper::init(uint32_t width, uint32_t height) {
 	cudaMalloc(reinterpret_cast<void**>(&m_d_state), m_stateSize);
 	cudaMalloc(reinterpret_cast<void**>(&m_d_scratch), m_scratchSize);
 
-	if (optixDenoiserSetup(m_denoiser, m_cudaStream, m_width, m_height,
+	if (optixDenoiserSetup(m_denoiser, nullptr, m_width, m_height,
 		m_d_state, m_stateSize, m_d_scratch, m_scratchSize) != OPTIX_SUCCESS) {
-		std::cerr << "error optixDenoiserSetup." << std::endl;
+		std::cerr << "[Denoiser] Blad optixDenoiserSetup." << std::endl;
 		return false;
 	}
 
-	cudaStreamSynchronize(m_cudaStream);
+	cudaDeviceSynchronize();
 
-	std::cout << "[Denoiser] OptiX AI Denoiser configured "
+	std::cout << "[Denoiser] OptiX HDR Denoiser gotowy ("
 		<< m_width << "x" << m_height
-		<< " (State: " << (m_stateSize / 1024 / 1024) << " MB, Scratch: "
-		<< (m_scratchSize / 1024 / 1024) << " MB)" << std::endl;
+		<< ", VRAM: " << ((m_stateSize + m_scratchSize) / (1024 * 1024)) << " MB)" << std::endl;
 
 	return true;
-
 }
 
 OptixDenoiserWrapper::~OptixDenoiserWrapper() {
@@ -95,81 +92,58 @@ void OptixDenoiserWrapper::destroy() {
 		optixDeviceContextDestroy(m_optixContext);
 		m_optixContext = nullptr;
 	}
-	if (m_cudaStream) {
-		cudaStreamDestroy(m_cudaStream);
-		m_cudaStream = nullptr;
-	}
-	if (m_cudaContext) {
-		cuCtxDestroy(m_cudaContext);
-		m_cudaContext = nullptr;
-	}
+	// Uwaga: NIE niszczymy m_cudaContext, bo należy do głównego silnika!
 }
 
-bool OptixDenoiserWrapper::denoise(CUdeviceptr inputBuffer, CUdeviceptr outputBuffer, CUdeviceptr outputNormal, CUdeviceptr outputFlow, CUdeviceptr d_prevOutput, bool resetHistory) {
-	if (!m_denoiser || !inputBuffer || !outputBuffer || !outputNormal || !outputFlow || !d_prevOutput) {
+bool OptixDenoiserWrapper::denoise(const float4* d_inputHDR, const float4* d_albedoHDR, const float4* d_normalHDR, float4* d_outputHDR, cudaStream_t stream) {
+	if (!m_denoiser || !d_inputHDR || !d_outputHDR) {
 		return false;
 	}
 
 	OptixImage2D inputLayer = {};
-	inputLayer.data = inputBuffer;
+	inputLayer.data = reinterpret_cast<CUdeviceptr>(d_inputHDR);
 	inputLayer.width = m_width;
 	inputLayer.height = m_height;
-	inputLayer.rowStrideInBytes = m_width * 4 * sizeof(float); // float4 = RGBA32F
-	inputLayer.pixelStrideInBytes = 4 * sizeof(float);
+	inputLayer.rowStrideInBytes = m_width * sizeof(float4);
+	inputLayer.pixelStrideInBytes = sizeof(float4);
 	inputLayer.format = OPTIX_PIXEL_FORMAT_FLOAT4;
 
 	OptixImage2D outputLayer = {};
-	outputLayer.data = outputBuffer;
+	outputLayer.data = reinterpret_cast<CUdeviceptr>(d_outputHDR);
 	outputLayer.width = m_width;
 	outputLayer.height = m_height;
-	outputLayer.rowStrideInBytes = m_width * 4 * sizeof(float);
-	outputLayer.pixelStrideInBytes = 4 * sizeof(float);
+	outputLayer.rowStrideInBytes = m_width * sizeof(float4);
+	outputLayer.pixelStrideInBytes = sizeof(float4);
 	outputLayer.format = OPTIX_PIXEL_FORMAT_FLOAT4;
-
-	OptixImage2D prevOutputLayer = {};
-	prevOutputLayer.data = d_prevOutput;
-	prevOutputLayer.width = m_width;
-	prevOutputLayer.height = m_height;
-	prevOutputLayer.rowStrideInBytes = m_width * 4 * sizeof(float);
-	prevOutputLayer.pixelStrideInBytes = 4 * sizeof(float);
-	prevOutputLayer.format = OPTIX_PIXEL_FORMAT_FLOAT4;
 
 	OptixDenoiserLayer layer = {};
 	layer.input = inputLayer;
 	layer.output = outputLayer;
-	layer.previousOutput = prevOutputLayer;
 
 	OptixDenoiserGuideLayer guideLayer = {};
-
-	OptixImage2D normalLayer = {};
-	normalLayer.data = outputNormal;
-	normalLayer.width = m_width;
-	normalLayer.height = m_height;
-	normalLayer.rowStrideInBytes = m_width * 4 * sizeof(float);
-	normalLayer.pixelStrideInBytes = 4 * sizeof(float);
-	normalLayer.format = OPTIX_PIXEL_FORMAT_FLOAT4;
-	guideLayer.normal = normalLayer;
-
-	OptixImage2D flowLayer = {};
-	flowLayer.data = outputFlow;
-	flowLayer.width = m_width;
-	flowLayer.height = m_height;
-	flowLayer.rowStrideInBytes = m_width * 2 * sizeof(uint16_t);
-	flowLayer.pixelStrideInBytes = 2 * sizeof(uint16_t);
-	flowLayer.format = OPTIX_PIXEL_FORMAT_HALF2;
-	guideLayer.flow = flowLayer;
-
+	if (d_albedoHDR) {
+		guideLayer.albedo.data = reinterpret_cast<CUdeviceptr>(d_albedoHDR);
+		guideLayer.albedo.width = m_width;
+		guideLayer.albedo.height = m_height;
+		guideLayer.albedo.rowStrideInBytes = m_width * sizeof(float4);
+		guideLayer.albedo.pixelStrideInBytes = sizeof(float4);
+		guideLayer.albedo.format = OPTIX_PIXEL_FORMAT_FLOAT4;
+	}
+	if (d_normalHDR) {
+		guideLayer.normal.data = reinterpret_cast<CUdeviceptr>(d_normalHDR);
+		guideLayer.normal.width = m_width;
+		guideLayer.normal.height = m_height;
+		guideLayer.normal.rowStrideInBytes = m_width * sizeof(float4);
+		guideLayer.normal.pixelStrideInBytes = sizeof(float4);
+		guideLayer.normal.format = OPTIX_PIXEL_FORMAT_FLOAT4;
+	}
 
 	OptixDenoiserParams params = {};
-	params.blendFactor = 0.0f; 
-	params.hdrIntensity = 0;   
-	params.hdrAverageColor = 0;
-	params.temporalModeUsePreviousLayers = resetHistory ? 0 : 1;
+	params.blendFactor = 0.08f; // 0.0 = 100% odszumionego obrazu
 
-	
 	OptixResult res = optixDenoiserInvoke(
 		m_denoiser,
-		m_cudaStream,
+		stream,
 		&params,
 		m_d_state,
 		m_stateSize,
@@ -181,9 +155,9 @@ bool OptixDenoiserWrapper::denoise(CUdeviceptr inputBuffer, CUdeviceptr outputBu
 		m_d_scratch,
 		m_scratchSize
 	);
-	
+
 	if (res != OPTIX_SUCCESS) {
-		std::cerr << "error optixDenoiserInvoke: " << res << std::endl;
+		std::cerr << "[Denoiser] Blad optixDenoiserInvoke: " << res << std::endl;
 		return false;
 	}
 

@@ -1,4 +1,4 @@
-#include <VulkanRenderPass.h>
+#include "VulkanRenderPass.h"
 
 VulkanRenderPass::VulkanRenderPass(VulkanDevice& vulkanDevice, VkFormat imageFormat) : 
 	vulkanDevice(vulkanDevice) {

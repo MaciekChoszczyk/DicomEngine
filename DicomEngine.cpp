@@ -4,6 +4,8 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <iostream>
+#include <algorithm>
+#include <cmath>
 
 static void computeVolumeHistogram(const DicomLoader::VolumeData& volume, std::vector<float>& outHistogram, int numBins = 1024) {
 	if (volume.pixelData.size() < 2) return;
@@ -269,7 +271,6 @@ void DicomEngine::run() {
 			vkCmdBlitImage(
 				commandBuffer,
 				sourceImageToBlit, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-				//dvrPipeline->getOutputImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 				currentSwapImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
 				1, &blitRegion,
 				VK_FILTER_LINEAR

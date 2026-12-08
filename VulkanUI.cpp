@@ -1,9 +1,12 @@
 #include "VulkanUI.h"
+
+#include <nlohmann/json.hpp>
+
 #include <stdexcept>
 #include <array>
-#include <nlohmann/json.hpp>
 #include <filesystem>
 #include <fstream>
+#include <vector>
 
 VulkanUI::VulkanUI(VulkanDevice& vulkanDevice, VulkanRenderPass& vulkanRenderPass, VulkanSwapChain& vulkanSwapChain, GLFWwindow* window) 
 : vulkanDevice(vulkanDevice) {
@@ -92,22 +95,6 @@ void VulkanUI::renderUI(UIState& state, std::vector<TFControlPoint>& tfPoints) {
 
 	bool showDemo = true;
 	ImGui::ShowDemoWindow(&showDemo);
-}
-
-float sampleTFCurve(const std::vector<TFControlPoint>& points, float x) {
-	if (points.empty()) return 0.0f;
-	if (x <= points.front().x) return points.front().y;
-	if (x >= points.back().x) return points.back().y;
-
-	for (size_t i = 0; i + 1 < points.size(); ++i) {
-		if (x >= points[i].x && x <= points[i + 1].x) {
-			float dx = points[i + 1].x - points[i].x;
-			if (dx < 0.00001f) return points[i].y;
-			float t = (x - points[i].x) / dx;
-			return points[i].y + t * (points[i + 1].y - points[i].y);
-		}
-	}
-	return 0.0f;
 }
 
 void VulkanUI::renderDicomControls(UIState& state) {

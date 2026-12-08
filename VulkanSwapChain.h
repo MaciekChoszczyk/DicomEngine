@@ -1,11 +1,10 @@
 #pragma once
 
-#include <VulkanDevice.h>
-#include <VulkanWindow.h>
+#include "VulkanDevice.h"
+#include "VulkanWindow.h"	
 
 #include <vector>
 #include <stdexcept>
-#include <numeric>
 #include <algorithm>
 
 struct SwapChainSupportDetails {

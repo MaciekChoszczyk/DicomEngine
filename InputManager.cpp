@@ -1,4 +1,4 @@
-#include <InputManager.h>
+#include "InputManager.h"
 
 void InputManager::init(GLFWwindow* window) {
 	glfwSetWindowUserPointer(window, this);

@@ -1,12 +1,8 @@
 #include "DicomEngine.h"
-#include "DicomLoader.h"
-#include "denoiser/OptixDenoiserWrapper.h"
+
 #include <gdcmTrace.h>
 #include <iostream>
 #include <exception>
-
-
-
 
 int main() {
 	gdcm::Trace::WarningOff();

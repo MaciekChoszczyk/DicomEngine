@@ -20,6 +20,7 @@ find_package(OpenJPEG REQUIRED)
 find_package(glfw3 CONFIG REQUIRED)
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
 find_package(CUDAToolkit REQUIRED)
 
 find_program(GLSLC glslc HINTS ENV VULKAN_SDK PATH_SUFFIXES Bin bin REQUIRED)
@@ -112,6 +113,12 @@ add_custom_command(TARGET DicomEngine POST_BUILD
         "$<TARGET_FILE_DIR:DicomEngine>/shaders"
 )
 
+add_custom_command(TARGET DicomEngine POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/presets"
+        "$<TARGET_FILE_DIR:DicomEngine>/presets"
+)
+
 target_include_directories(DicomEngine PRIVATE 
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${Vulkan_INCLUDE_DIRS}
@@ -127,6 +134,7 @@ target_link_libraries(DicomEngine PUBLIC
     glfw 
     GPUOpen::VulkanMemoryAllocator
     imgui::imgui
+    nlohmann_json::nlohmann_json
     CUDA::cudart
     CUDA::cuda_driver
 )

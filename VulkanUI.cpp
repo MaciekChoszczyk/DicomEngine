@@ -1,6 +1,9 @@
 #include "VulkanUI.h"
 #include <stdexcept>
 #include <array>
+#include <nlohmann/json.hpp>
+#include <filesystem>
+#include <fstream>
 
 VulkanUI::VulkanUI(VulkanDevice& vulkanDevice, VulkanRenderPass& vulkanRenderPass, VulkanSwapChain& vulkanSwapChain, GLFWwindow* window) 
 : vulkanDevice(vulkanDevice) {
@@ -267,6 +270,110 @@ void VulkanUI::renderTransferFunctionControls(UIState& state, std::vector<TFCont
 	ImGui::SetNextWindowSize(ImVec2(460, 320), ImGuiCond_FirstUseEver);
 
 	ImGui::Begin("Transfer Functions Controls", nullptr, 0);
+
+	struct QuickPreset {
+		std::string name;
+		float windowCenter;
+		float windowWidth;
+		std::vector<TFControlPoint> points;
+	};
+
+	static std::vector<QuickPreset> presets;
+	static int selectedPreset = -1;
+	static bool presetsLoaded = false;
+
+	auto reloadPresets = [&]() {
+		presets.clear();
+		selectedPreset = -1;
+		namespace fs = std::filesystem;
+		if (!fs::exists("presets")) return;
+
+		for (const auto& entry : fs::directory_iterator("presets")) {
+			if (entry.path().extension() != ".json") continue;
+			std::ifstream f(entry.path());
+			if (!f.is_open()) continue;
+
+			try {
+				nlohmann::json j;
+				f >> j;
+				for (const auto& item : j["presets"]) {
+					QuickPreset p;
+					p.name = item.value("name", "Preset");
+					p.windowCenter = item.value("windowCenter", 500.0f);
+					p.windowWidth = item.value("windowWidth", 1500.0f);
+					for (const auto& pt : item["tfPoints"]) {
+						float x = pt.value("x", pt.value("pos", 0.0f));
+						float y = pt.value("y", pt.value("alpha", 0.0f));
+						auto c = pt["color"];
+						p.points.push_back({ x, y, glm::vec3(c[0], c[1], c[2]) });
+					}
+					if (p.points.size() >= 2) presets.push_back(std::move(p));
+				}
+			}
+			catch (...) {}
+		}
+		};
+
+	if (!presetsLoaded) {
+		reloadPresets();
+		presetsLoaded = true;
+	}
+
+	const char* preview = (selectedPreset >= 0 && selectedPreset < (int)presets.size())
+		? presets[selectedPreset].name.c_str()
+		: "Select Preset...";
+
+	ImGui::SetNextItemWidth(250.0f);
+	if (ImGui::BeginCombo("##QuickPresets", preview)) {
+		for (int i = 0; i < (int)presets.size(); ++i) {
+			if (ImGui::Selectable(presets[i].name.c_str(), selectedPreset == i)) {
+				selectedPreset = i;
+				tfPoints = presets[i].points;
+				state.pushConstants.windowCenter = presets[i].windowCenter;
+				state.pushConstants.windowWidth = presets[i].windowWidth;
+				state.tfChanged = true;
+				state.windowingChanged = true;
+			}
+		}
+		ImGui::EndCombo();
+	}
+
+	ImGui::SameLine();
+	if (ImGui::Button("Reload")) {
+		reloadPresets();
+	}
+
+	ImGui::SameLine();
+	if (ImGui::Button("Save")) {
+		nlohmann::json root;
+		if (std::filesystem::exists("presets/custom.json")) {
+			std::ifstream in("presets/custom.json");
+			try { in >> root; }
+			catch (...) {}
+		}
+		if (!root.contains("presets")) root["presets"] = nlohmann::json::array();
+
+		nlohmann::json item;
+		item["name"] = "Custom_" + std::to_string(presets.size() + 1);
+		item["windowCenter"] = state.pushConstants.windowCenter;
+		item["windowWidth"] = state.pushConstants.windowWidth;
+		for (const auto& pt : tfPoints) {
+			item["tfPoints"].push_back({
+				{ "x", pt.x },
+				{ "y", pt.y },
+				{ "color", { pt.color.r, pt.color.g, pt.color.b } }
+				});
+		}
+		root["presets"].push_back(item);
+
+		std::filesystem::create_directories("presets");
+		std::ofstream out("presets/custom.json");
+		out << root.dump(2);
+		reloadPresets();
+	}
+	ImGui::Separator();
+
+
 	ImGui::Text("Opacity Curve Editor (LMB: Add/Move, RMB: Remove)");
 
 	const float padding = 8.0f;

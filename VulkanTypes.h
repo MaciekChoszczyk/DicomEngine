@@ -2,6 +2,7 @@
 
 #include <glm/glm.hpp>
 #include <cstdint>
+#include <vector>
 
 struct WindowingPushConstant {
     glm::mat4 invViewProj; // 64 bytes

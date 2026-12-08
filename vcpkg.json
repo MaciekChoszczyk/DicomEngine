@@ -8,6 +8,7 @@
     "glfw3",
     "glm",
     "vulkan-memory-allocator",
+    "nlohmann-json",
     {
       "name": "imgui",
       "features": [

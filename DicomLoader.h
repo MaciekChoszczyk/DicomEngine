@@ -1,8 +1,10 @@
 #pragma once 
+#include "VulkanTypes.h"
+
 #include <string>
 #include <vector>
 #include <cstdint>
-#include <VulkanTypes.h>
+
 
 class DicomLoader {
 public:

@@ -1,7 +1,9 @@
 #include "DicomLoader.h"
+
 #include <gdcmImageReader.h>
 #include <gdcmAttribute.h>
 #include <gdcmIPPSorter.h>
+
 #include <iostream>
 #include <filesystem>
 #include <algorithm>

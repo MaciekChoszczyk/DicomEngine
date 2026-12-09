@@ -68,10 +68,94 @@ DicomEngine::DicomEngine()
 	camera = std::make_unique<FlyCamera>(glm::vec3(0.0f, 0.0f, 2.5f));
 
 
-	cudaResources = std::make_unique<CudaResources>();
+	//
 
-	createDicomVolumeTextureImage();
-	createDicomVolumeTextureSampler();
+	cudaResources = std::make_unique<CudaResources>();
+	DicomLoader::VolumeData volume;
+
+	//D:\Dicom\spine_mets_ct_seg\13697\59962\35784
+	// 
+	//D:/Dicom/spine_mets_ct_seg/13697/59962/35784
+	// 
+	//D:\Dicom\acrin_nsclc_fdg_pet\ACRIN-NSCLC-FDG-PET-188\79674\30498
+
+	//D:/Dicom/spine_mets_ct_seg/13697/59962/35784
+	// D:/Dicom/acrin_nsclc_fdg_pet/ACRIN-NSCLC-FDG-PET-188/79674/30498
+	// 
+	// 
+	//D:/Dicom/eay131/EAY131-2921887/78798/72154
+	//D:/Dicom/cptac_luad/C3N-02948/94020/78715
+	//D:/Dicom/varepop_apollo/AP-26JK/94774/82144
+	//D:/Dicom/anti_pd_1_lung/PD-1-Lung-00020/02707/53014
+	//D:/Dicom/cc_tumor_heterogeneity/CCTH-B08/97023/84193
+	//D:/Dicom/covid_19_ny_sbu/A729169/1900-12-31-CT CHEST PULMONARY ANGIO WITH IV CON-34628/8-CTA 0.5 CE-30001
+	//D:\Dicom\varepop_apollo\AP-26JK\94774\82144
+	// 
+	//D:/Dicom/varepop_apollo/AP-V7RJ/1976-11-20-CT THORAX WO CONT-54647/8-ST   Vol. 0.5-98091
+
+	//D:/Dicom/nsclc_radiogenomics/AMC-015/69413/68007
+
+	//NIFT
+	//"D:/Dicom/drive-download-20261128T132009Z-1-001/0c7100e48b20.nii/0c7100e48b20.nii"
+	//"D:/Dicom/drive-download-20261128T132009Z-1-001/5bdf4834dadb.nii/5bdf4834dadb.nii"
+	//"D:/Dicom/drive-download-20261128T132009Z-1-001/3201d045d775.nii/3201d045d775.nii"
+
+	//"D:/Dicom/drive-download-20261128T131926Z-1-001/6a8ffc45e8e9.nii/6a8ffc45e8e9.nii"
+	//"D:/Dicom/drive-download-20261128T131926Z-1-001/05343e7a6fa1.nii/05343e7a6fa1.nii"
+	//"D:/Dicom/drive-download-20261128T131926Z-1-001/afdd9a8e13f1.nii/afdd9a8e13f1.nii"
+
+	//if (!DicomLoader::LoadNiftiFile("D:/Dicom/drive-download-20261128T132009Z-1-001/5bdf4834dadb.nii/5bdf4834dadb.nii", volume)) {
+	//	throw std::runtime_error("Failed to load NIfTI file!");
+	//}
+
+	//D:/Dicom/soft_tissue_sarcoma/STS_019/2001-11-27-PET CT with registered MR-87913/2-CT IMAGES - ARMS - RESEARCH-13068
+	//D:/Dicom/cptac_stad/C3L-06423/2012-04-06-42581/7-Body 1.0 CE  1.0 abdomen CE-25512
+	//D:/Dicom/20261201_130031_001/CT
+
+
+	//D:/Dicom/_28.128um_UCL-ZCR-2629_heart_complete-organ_pag-0.11_0.09_jp2_
+	// D:/Dicom/_16.936um_LADAF-2024-38_eye-left_complete-organ_jp2_
+	// D:/Dicom/_38.38um_A109_lung_complete-organ_pag-0.06_0.14_jp2_
+	// D:/Dicom/_76.76um_A109_lung_complete-organ_pag-0.06_0.14_jp2_
+
+
+	//if (!DicomLoader::LoadJp2Directory("D:/Dicom/_28.128um_UCL-ZCR-2629_heart_complete-organ_pag-0.11_0.09_jp2_", volume, 0.028128)) {
+	//	throw std::runtime_error("Failed to load JP2 volume!");
+	//}
+
+	if (!DicomLoader::LoadDirectory("D:/Dicom/cptac_stad/C3L-06423/2012-04-06-42581/7-Body 1.0 CE  1.0 abdomen CE-25512", volume)) {
+		throw std::runtime_error("Failed to load DICOM file!");
+	}
+
+	computeVolumeHistogram(volume, this->volumeHistogram);
+
+	VkDeviceSize imageSize = volume.pixelData.size();
+
+	pushConstants.windowCenter = -600.0f;
+	pushConstants.windowWidth = 1500.0f;
+	pushConstants.rescaleSlope = volume.rescaleSlope;
+	pushConstants.rescaleIntercept = volume.rescaleIntercept;
+
+	float sizeX = volume.width * static_cast<float>(volume.spacingX);
+	float sizeY = volume.height * static_cast<float>(volume.spacingY);
+	float sizeZ = volume.depth * static_cast<float>(volume.spacingZ);
+
+	float maxSize = std::max({ sizeX, sizeY, sizeZ });
+
+	sizeX = sizeX / maxSize;
+	sizeY = sizeY / maxSize;
+	sizeZ = sizeZ / maxSize;
+
+	pushConstants.volumeScale = glm::vec4(sizeX, sizeY, sizeZ, 1.0f);
+
+	std::cout << "DICOM Info:"
+		<< " Slope: " << volume.rescaleSlope
+		<< " Intercept: " << volume.rescaleIntercept << "\n";
+
+
+	volumeTexture = std::make_unique<VolumeTexture3D>(vulkanDevice, volume, cudaResources.get());
+
+	//
 
 	createTransferFunctionTextureImage();
 	createTransferFunctionTextureSampler();
@@ -79,17 +163,17 @@ DicomEngine::DicomEngine()
 	volumePipelines.resize(static_cast<size_t>(RenderMode::Count));
 
 	volumePipelines[static_cast<size_t>(RenderMode::Mip)] = std::make_unique<MipPipeline>(
-		vulkanDevice, dicomImage->getImageView(), dicomTextureSampler,
+		vulkanDevice, volumeTexture->getImageView(), volumeTexture->getSampler(),
 		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
 	);
 
 	volumePipelines[static_cast<size_t>(RenderMode::Dvr)] = std::make_unique<DvrPipeline>(
-		vulkanDevice, dicomImage->getImageView(), dicomTextureSampler, tfImage->getImageView(), tfTextureSampler,
+		vulkanDevice, volumeTexture->getImageView(), volumeTexture->getSampler(), tfImage->getImageView(), tfTextureSampler,
 		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
 	);
 
 	volumePipelines[static_cast<size_t>(RenderMode::PathTrace)] = std::make_unique<PathTraceRawPipeline>(
-		vulkanDevice, dicomImage->getImageView(), dicomTextureSampler, tfImage->getImageView(), tfTextureSampler,
+		vulkanDevice, volumeTexture->getImageView(), volumeTexture->getSampler(), tfImage->getImageView(), tfTextureSampler,
 		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
 	);
 
@@ -126,10 +210,6 @@ DicomEngine::~DicomEngine() noexcept {
 
 	cudaResources.reset();
 	cudaOutputImage.reset();
-
-	if (dicomTextureSampler != VK_NULL_HANDLE) {
-		vkDestroySampler(vulkanDevice.getDevice(), dicomTextureSampler, nullptr);
-	}
 
 	if (tfTextureSampler != VK_NULL_HANDLE) {
 		vkDestroySampler(vulkanDevice.getDevice(), tfTextureSampler, nullptr);
@@ -328,139 +408,6 @@ void DicomEngine::run() {
 
 	vkDeviceWaitIdle(vulkanDevice.getDevice());
 	std::cout << "Window closed, closing engine \n";
-}
-
-void DicomEngine::createDicomVolumeTextureImage() {
-	DicomLoader::VolumeData volume;
-
-	//D:\Dicom\spine_mets_ct_seg\13697\59962\35784
-	// 
-	//D:/Dicom/spine_mets_ct_seg/13697/59962/35784
-	// 
-	//D:\Dicom\acrin_nsclc_fdg_pet\ACRIN-NSCLC-FDG-PET-188\79674\30498
-
-	//D:/Dicom/spine_mets_ct_seg/13697/59962/35784
-	// D:/Dicom/acrin_nsclc_fdg_pet/ACRIN-NSCLC-FDG-PET-188/79674/30498
-	// 
-	// 
-	//D:/Dicom/eay131/EAY131-2921887/78798/72154
-	//D:/Dicom/cptac_luad/C3N-02948/94020/78715
-	//D:/Dicom/varepop_apollo/AP-26JK/94774/82144
-	//D:/Dicom/anti_pd_1_lung/PD-1-Lung-00020/02707/53014
-	//D:/Dicom/cc_tumor_heterogeneity/CCTH-B08/97023/84193
-	//D:/Dicom/covid_19_ny_sbu/A729169/1900-12-31-CT CHEST PULMONARY ANGIO WITH IV CON-34628/8-CTA 0.5 CE-30001
-	//D:\Dicom\varepop_apollo\AP-26JK\94774\82144
-	// 
-	//D:/Dicom/varepop_apollo/AP-V7RJ/1976-11-20-CT THORAX WO CONT-54647/8-ST   Vol. 0.5-98091
-
-	//D:/Dicom/nsclc_radiogenomics/AMC-015/69413/68007
-
-	//NIFT
-	//"D:/Dicom/drive-download-20261128T132009Z-1-001/0c7100e48b20.nii/0c7100e48b20.nii"
-	//"D:/Dicom/drive-download-20261128T132009Z-1-001/5bdf4834dadb.nii/5bdf4834dadb.nii"
-	//"D:/Dicom/drive-download-20261128T132009Z-1-001/3201d045d775.nii/3201d045d775.nii"
-
-	//"D:/Dicom/drive-download-20261128T131926Z-1-001/6a8ffc45e8e9.nii/6a8ffc45e8e9.nii"
-	//"D:/Dicom/drive-download-20261128T131926Z-1-001/05343e7a6fa1.nii/05343e7a6fa1.nii"
-	//"D:/Dicom/drive-download-20261128T131926Z-1-001/afdd9a8e13f1.nii/afdd9a8e13f1.nii"
-
-	//if (!DicomLoader::LoadNiftiFile("D:/Dicom/drive-download-20261128T132009Z-1-001/5bdf4834dadb.nii/5bdf4834dadb.nii", volume)) {
-	//	throw std::runtime_error("Failed to load NIfTI file!");
-	//}
-
-	//D:/Dicom/soft_tissue_sarcoma/STS_019/2001-11-27-PET CT with registered MR-87913/2-CT IMAGES - ARMS - RESEARCH-13068
-	//D:/Dicom/cptac_stad/C3L-06423/2012-04-06-42581/7-Body 1.0 CE  1.0 abdomen CE-25512
-	//D:/Dicom/20261201_130031_001/CT
-	if (!DicomLoader::LoadDirectory("D:/Dicom/cptac_stad/C3L-06423/2012-04-06-42581/7-Body 1.0 CE  1.0 abdomen CE-25512", volume)) {
-		throw std::runtime_error("Failed to load DICOM file!");
-	}
-
-	//D:/Dicom/_28.128um_UCL-ZCR-2629_heart_complete-organ_pag-0.11_0.09_jp2_
-	// D:/Dicom/_16.936um_LADAF-2024-38_eye-left_complete-organ_jp2_
-	// D:/Dicom/_38.38um_A109_lung_complete-organ_pag-0.06_0.14_jp2_
-    // D:/Dicom/_76.76um_A109_lung_complete-organ_pag-0.06_0.14_jp2_
-
-
-	//if (!DicomLoader::LoadJp2Directory("D:/Dicom/_28.128um_UCL-ZCR-2629_heart_complete-organ_pag-0.11_0.09_jp2_", volume, 0.028128)) {
-	//	throw std::runtime_error("Failed to load JP2 volume!");
-	//}
-
-	computeVolumeHistogram(volume, this->volumeHistogram);
-
-	VkDeviceSize imageSize = volume.pixelData.size();
-
-	pushConstants.windowCenter = -600.0f;
-	pushConstants.windowWidth = 1500.0f;
-	pushConstants.rescaleSlope = volume.rescaleSlope;
-	pushConstants.rescaleIntercept = volume.rescaleIntercept;
-
-	float sizeX = volume.width * static_cast<float>(volume.spacingX);
-	float sizeY = volume.height * static_cast<float>(volume.spacingY);
-	float sizeZ = volume.depth * static_cast<float>(volume.spacingZ);
-
-	float maxSize = std::max({ sizeX, sizeY, sizeZ });
-
-	sizeX = sizeX / maxSize;
-	sizeY = sizeY / maxSize;
-	sizeZ = sizeZ / maxSize;
-
-	pushConstants.volumeScale = glm::vec4(sizeX, sizeY, sizeZ, 1.0f);
-
-	std::cout << "DICOM Info:"
-		<< " Slope: " << volume.rescaleSlope
-		<< " Intercept: " << volume.rescaleIntercept << "\n";
-
-	//const uint16_t* p16 = reinterpret_cast<const uint16_t*>(volume.pixelData.data());
-	//std::cout << "Sample raw pixels: "
-	//	<< p16[0] << ", " << p16[256 * 512 + 256] << "\n";
-
-	VulkanBuffer stagingBuffer(
-		vulkanDevice,
-		imageSize,
-		VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-		VMA_MEMORY_USAGE_CPU_TO_GPU
-	);
-
-	stagingBuffer.writeToBuffer(volume.pixelData.data(), imageSize);
-
-	dicomImage = std::make_unique<VulkanImage>(
-		vulkanDevice,
-		volume.width,
-		volume.height,
-		VK_FORMAT_R16_UNORM,
-		VK_IMAGE_TILING_OPTIMAL,
-		VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-		VMA_MEMORY_USAGE_GPU_ONLY,
-		VK_IMAGE_ASPECT_COLOR_BIT,
-		volume.depth
-	);
-
-	dicomImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-	dicomImage->copyFromBuffer(stagingBuffer.getBuffer());
-	dicomImage->transitionLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-	if (cudaResources) {
-		cudaResources->uploadVolume3D(volume.pixelData.data(), volume.width, volume.height, volume.depth);
-	}
-}
-
-void DicomEngine::createDicomVolumeTextureSampler() {
-	VkSamplerCreateInfo samplerInfo{};
-	samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-	samplerInfo.magFilter = VK_FILTER_LINEAR;
-	samplerInfo.minFilter = VK_FILTER_LINEAR;
-	samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-	samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-	samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-	samplerInfo.anisotropyEnable = VK_FALSE;
-	samplerInfo.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
-	samplerInfo.unnormalizedCoordinates = VK_FALSE;
-	samplerInfo.compareEnable = VK_FALSE;
-	samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-
-	if (vkCreateSampler(vulkanDevice.getDevice(), &samplerInfo, nullptr, &dicomTextureSampler) != VK_SUCCESS) {
-		throw std::runtime_error("failed to create texture sampler!");
-	}
 }
 
 void DicomEngine::createTransferFunctionTextureImage() {

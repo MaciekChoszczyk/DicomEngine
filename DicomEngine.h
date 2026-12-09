@@ -12,6 +12,7 @@
 #include "VulkanImage.h"
 #include "InputManager.h"
 #include "Camera.h"
+#include "VolumeTexture3D.h"
 
 #include "vulkanPipelines/MipPipeline.h"
 #include "vulkanPipelines/DvrPipeline.h"
@@ -53,9 +54,8 @@ private:
 	std::unique_ptr<VulkanRenderPass> vulkanRenderPass;
 	std::unique_ptr<VulkanFramebuffers> vulkanFramebuffers;
 	std::unique_ptr<VulkanRenderer> vulkanRenderer;
-	
-	std::unique_ptr<VulkanImage> dicomImage;
-	VkSampler dicomTextureSampler = VK_NULL_HANDLE;
+
+	std::unique_ptr<VolumeTexture3D> volumeTexture;
 
 	std::unique_ptr<VulkanImage> tfImage;
 	VkSampler tfTextureSampler = VK_NULL_HANDLE;
@@ -79,9 +79,6 @@ private:
 	std::unique_ptr<CudaMipPipeline> cudaMipPipeline;
 
 	std::unique_ptr<CudaPathTracingPipeline> cudaPathTracingPipeline;
-
-	void createDicomVolumeTextureImage();
-	void createDicomVolumeTextureSampler();
 
 	void createTransferFunctionTextureImage();
 	void createTransferFunctionTextureSampler();

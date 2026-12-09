@@ -26,7 +26,6 @@ find_package(CUDAToolkit REQUIRED)
 find_program(GLSLC glslc HINTS ENV VULKAN_SDK PATH_SUFFIXES Bin bin REQUIRED)
 
 set(SHADERS
-    "shaders/simple.vert"
     "shaders/MIP.frag"
     "shaders/dvr.frag"
     "shaders/pathtrace.comp"
@@ -68,18 +67,14 @@ add_executable(DicomEngine
     "VulkanRenderPass.cpp"
     "VulkanFramebuffers.h"
     "VulkanFramebuffers.cpp"
-    "VulkanPipeline.h"
-    "VulkanPipeline.cpp"
     ${SPV_SHADERS}
     "VulkanRenderer.h" 
     "VulkanRenderer.cpp" 
     "VulkanBuffer.h"
     "VulkanBuffer.cpp" 
-    "Vertex.h" 
     "VulkanImage.h"
     "VulkanImage.cpp" 
     "VulkanTypes.h" 
-    "OrbitCamera.h" 
     "Camera.h" 
     "InputManager.h" 
     "InputManager.cpp" 

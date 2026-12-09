@@ -26,6 +26,8 @@ public:
 		const VulkanFramebuffers& vulkanFramebuffers);
 	void endSwapChainRenderPass(VkCommandBuffer commandBuffer);
 
+	void blitToSwapChain(VkCommandBuffer commandBuffer, VkImage sourceImage);
+	
 	uint32_t getCurrentImageIndex() const noexcept { return currentImageIndex; }
 private:
 	VulkanDevice& vulkanDevice;

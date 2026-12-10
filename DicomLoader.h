@@ -24,6 +24,7 @@ public:
 		double spacingY = 1.0;
 		double spacingZ = 1.0;
 
+		std::vector<float> computeHistogram(int numBins = 1024) const;
 	};
 
 	static bool LoadFile(const std::string& filePath, VolumeData& outVolume);

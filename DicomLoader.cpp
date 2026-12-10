@@ -56,6 +56,51 @@ namespace {
 #pragma pack(pop)
 } // namespace
 
+std::vector<float> DicomLoader::VolumeData::computeHistogram(int numBins) const {
+    std::vector<float> outHistogram;
+    if (pixelData.size() < 2) return outHistogram;
+
+    const size_t voxelCount = pixelData.size() / sizeof(uint16_t);
+    const uint16_t* rawPixels = reinterpret_cast<const uint16_t*>(pixelData.data());
+
+    const float minHU = -1024.0f;
+    const float maxHU = 3072.0f;
+    const float range = maxHU - minHU;
+
+    std::vector<uint32_t> counts(numBins, 0);
+    const float slope = static_cast<float>(rescaleSlope);
+    const float intercept = static_cast<float>(rescaleIntercept);
+    const bool isSigned = (intercept >= -100.0f);
+
+    for (size_t i = 0; i < voxelCount; ++i) {
+        float raw = static_cast<float>(rawPixels[i]);
+        if (isSigned && raw > 32767.0f) {
+            raw -= 65536.0f;
+        }
+
+        float hu = raw * slope + intercept;
+        if (hu < minHU || hu > maxHU) continue;
+
+        float t = (hu - minHU) / range;
+        int bin = std::clamp(static_cast<int>(t * (numBins - 1)), 0, numBins - 1);
+        counts[bin]++;
+    }
+
+    int startBin = static_cast<int>(((-950.0f - minHU) / range) * numBins);
+    uint32_t maxCount = 1;
+    for (int i = std::max(0, startBin); i < numBins; ++i) {
+        maxCount = std::max(maxCount, counts[i]);
+    }
+
+    outHistogram.resize(numBins);
+    const float logMax = std::log1p(static_cast<float>(maxCount));
+    for (int i = 0; i < numBins; ++i) {
+        outHistogram[i] = std::clamp(std::log1p(static_cast<float>(counts[i])) / logMax, 0.0f, 1.0f);
+    }
+
+    return outHistogram;
+}
+
 bool DicomLoader::LoadFile(const std::string& filePath, VolumeData& outVolume) {
 	gdcm::ImageReader reader;
 	reader.SetFileName(filePath.c_str());

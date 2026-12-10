@@ -7,47 +7,6 @@
 #include <algorithm>
 #include <cmath>
 
-static void computeVolumeHistogram(const DicomLoader::VolumeData& volume, std::vector<float>& outHistogram, int numBins = 1024) {
-	if (volume.pixelData.size() < 2) return;
-
-	const size_t voxelCount = volume.pixelData.size() / sizeof(uint16_t);
-	const uint16_t* rawPixels = reinterpret_cast<const uint16_t*>(volume.pixelData.data());
-
-	const float minHU = -1024.0f;
-	const float maxHU = 3072.0f;
-	const float range = maxHU - minHU;
-
-	std::vector<uint32_t> counts(numBins, 0);
-	const float slope = static_cast<float>(volume.rescaleSlope);
-	const float intercept = static_cast<float>(volume.rescaleIntercept);
-	const bool isSigned = (intercept >= -100.0f);
-
-	for (size_t i = 0; i < voxelCount; ++i) {
-		float raw = static_cast<float>(rawPixels[i]);
-		if (isSigned && raw > 32767.0f) {
-			raw -= 65536.0f;
-		}
-
-		float hu = raw * slope + intercept;
-		if (hu < minHU || hu > maxHU) continue;
-
-		float t = (hu - minHU) / range;
-		int bin = std::clamp(static_cast<int>(t * (numBins - 1)), 0, numBins - 1);
-		counts[bin]++;
-	}
-
-	int startBin = static_cast<int>(((-950.0f - minHU) / range) * numBins);
-	uint32_t maxCount = 1;
-	for (int i = std::max(0, startBin); i < numBins; ++i) {
-		maxCount = std::max(maxCount, counts[i]);
-	}
-
-	outHistogram.resize(numBins);
-	const float logMax = std::log1p(static_cast<float>(maxCount));
-	for (int i = 0; i < numBins; ++i) {
-		outHistogram[i] = std::clamp(std::log1p(static_cast<float>(counts[i])) / logMax, 0.0f, 1.0f);
-	}
-}
 
 DicomEngine::DicomEngine()
 	: vulkanWindow(2560, 1800, "DicomEngine"),
@@ -127,7 +86,7 @@ DicomEngine::DicomEngine()
 		throw std::runtime_error("Failed to load DICOM file!");
 	}
 
-	computeVolumeHistogram(volume, this->volumeHistogram);
+	this->volumeHistogram = volume.computeHistogram(1024);
 
 	VkDeviceSize imageSize = volume.pixelData.size();
 
@@ -204,14 +163,13 @@ DicomEngine::DicomEngine()
 }
 
 DicomEngine::~DicomEngine() noexcept {
+	vkDeviceWaitIdle(vulkanDevice.getDevice());
 
 	cudaResources.reset();
 	cudaOutputImage.reset();
 
 	transferFunction.reset();
 	volumeTexture.reset();
-
-	vkDeviceWaitIdle(vulkanDevice.getDevice());
 }
 
 void DicomEngine::run() {

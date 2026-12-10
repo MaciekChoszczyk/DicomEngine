@@ -85,6 +85,8 @@ add_executable(DicomEngine
     "VulkanUI.cpp"
     "VolumeTexture3D.h"
     "VolumeTexture3D.cpp"
+    "TransferFunction.h"
+    "TransferFunction.cpp"
     "denoiser/OptixDenoiserWrapper.h"
     "denoiser/OptixDenoiserWrapper.cpp"
     "vulkanPipelines/IVolumePipeline.h"

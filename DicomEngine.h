@@ -73,4 +73,7 @@ private:
 
 	std::vector<float> volumeHistogram;
 
+	void initVulkanPipelines();
+	void initCudaInterop();
+
 };

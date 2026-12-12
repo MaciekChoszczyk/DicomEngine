@@ -26,7 +26,6 @@ DicomEngine::DicomEngine()
 
 	camera = std::make_unique<FlyCamera>(glm::vec3(0.0f, 0.0f, 2.5f));
 
-
 	//
 
 	cudaResources = std::make_unique<CudaResources>();
@@ -122,47 +121,8 @@ DicomEngine::DicomEngine()
 
 	transferFunction = std::make_unique<TransferFunction>(vulkanDevice, cudaResources.get());
 
-	volumePipelines.resize(static_cast<size_t>(RenderMode::Count));
-
-	volumePipelines[static_cast<size_t>(RenderMode::Mip)] = std::make_unique<MipPipeline>(
-		vulkanDevice, volumeTexture->getImageView(), volumeTexture->getSampler(),
-		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
-	);
-
-	volumePipelines[static_cast<size_t>(RenderMode::Dvr)] = std::make_unique<DvrPipeline>(
-		vulkanDevice, volumeTexture->getImageView(), volumeTexture->getSampler(), transferFunction->getImageView(), transferFunction->getSampler(),
-		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
-	);
-
-	volumePipelines[static_cast<size_t>(RenderMode::PathTrace)] = std::make_unique<PathTraceRawPipeline>(
-		vulkanDevice, volumeTexture->getImageView(), volumeTexture->getSampler(), transferFunction->getImageView(), transferFunction->getSampler(),
-		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
-	);
-
-	uint32_t width = vulkanSwapChain->getExtent().width;
-	uint32_t height = vulkanSwapChain->getExtent().height;
-
-	cudaOutputImage = std::make_unique<VulkanImage>(
-		vulkanDevice,
-		width,
-		height,
-		VK_FORMAT_R32G32B32A32_SFLOAT,
-		VK_IMAGE_TILING_OPTIMAL,
-		VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-		VMA_MEMORY_USAGE_GPU_ONLY,
-		VK_IMAGE_ASPECT_COLOR_BIT,
-		1,
-		true // isExportable = true
-	);
-
-	cudaOutputImage->transitionLayout(
-		VK_IMAGE_LAYOUT_UNDEFINED,
-		VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
-	);
-
-	cudaResources->bindOutputImage(cudaOutputImage->getWin32Handle(), cudaOutputImage->getAllocationSize(), width, height);
-	cudaMipPipeline = std::make_unique<CudaMipPipeline>();
-	cudaPathTracingPipeline = std::make_unique<CudaPathTracingPipeline>();
+	initVulkanPipelines();
+	initCudaInterop();
 
 }
 
@@ -291,4 +251,54 @@ void DicomEngine::run() {
 
 	vkDeviceWaitIdle(vulkanDevice.getDevice());
 	std::cout << "Window closed, closing engine \n";
+}
+
+void DicomEngine::initVulkanPipelines() {
+	uint32_t width = vulkanSwapChain->getExtent().width;
+	uint32_t height = vulkanSwapChain->getExtent().height;
+
+	volumePipelines.resize(static_cast<size_t>(RenderMode::Count));
+
+	volumePipelines[static_cast<size_t>(RenderMode::Mip)] = std::make_unique<MipPipeline>(
+		vulkanDevice, volumeTexture->getImageView(), volumeTexture->getSampler(),
+		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
+	);
+
+	volumePipelines[static_cast<size_t>(RenderMode::Dvr)] = std::make_unique<DvrPipeline>(
+		vulkanDevice, volumeTexture->getImageView(), volumeTexture->getSampler(), transferFunction->getImageView(), transferFunction->getSampler(),
+		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
+	);
+
+	volumePipelines[static_cast<size_t>(RenderMode::PathTrace)] = std::make_unique<PathTraceRawPipeline>(
+		vulkanDevice, volumeTexture->getImageView(), volumeTexture->getSampler(), transferFunction->getImageView(), transferFunction->getSampler(),
+		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
+	);
+
+}
+
+void DicomEngine::initCudaInterop() {
+	uint32_t width = vulkanSwapChain->getExtent().width;
+	uint32_t height = vulkanSwapChain->getExtent().height;
+
+	cudaOutputImage = std::make_unique<VulkanImage>(
+		vulkanDevice,
+		width,
+		height,
+		VK_FORMAT_R32G32B32A32_SFLOAT,
+		VK_IMAGE_TILING_OPTIMAL,
+		VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+		VMA_MEMORY_USAGE_GPU_ONLY,
+		VK_IMAGE_ASPECT_COLOR_BIT,
+		1,
+		true // isExportable = true
+	);
+
+	cudaOutputImage->transitionLayout(
+		VK_IMAGE_LAYOUT_UNDEFINED,
+		VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+	);
+
+	cudaResources->bindOutputImage(cudaOutputImage->getWin32Handle(), cudaOutputImage->getAllocationSize(), width, height);
+	cudaMipPipeline = std::make_unique<CudaMipPipeline>();
+	cudaPathTracingPipeline = std::make_unique<CudaPathTracingPipeline>();
 }

@@ -10,6 +10,7 @@
 #include "VulkanRenderer.h"
 #include "VulkanImage.h"
 #include "InputManager.h"
+#include "InputHandler.h"
 #include "Camera.h"
 #include "VolumeTexture3D.h"
 #include "TransferFunction.h"
@@ -26,15 +27,6 @@
 
 #include <memory>
 #include <vector>
-
-enum class RenderMode {
-	Mip = 0,
-	Dvr = 1,
-	PathTrace = 2,
-	CudaMip = 3,
-	CudaPathTrace = 4,
-	Count = 5,
-};
 
 class DicomEngine {
 public:
@@ -60,13 +52,12 @@ private:
 	WindowingPushConstant pushConstants{};
 
 	InputManager inputManager;
+	InputHandler inputHandler;
+
 	std::unique_ptr<Camera> camera;
 
 	uint32_t frameIndex = 0;
 	glm::mat4 prevViewMatrix{ 1.0f };
-
-	float deltaTime = 0.0f;
-	float lastFrame = 0.0f;
 
 	std::unique_ptr<TransferFunction> transferFunction;
 	std::unique_ptr<VulkanUI> vulkanUI;

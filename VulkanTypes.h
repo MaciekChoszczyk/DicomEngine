@@ -4,6 +4,16 @@
 #include <cstdint>
 #include <vector>
 
+
+enum class RenderMode {
+    Mip = 0,
+    Dvr = 1,
+    PathTrace = 2,
+    CudaMip = 3,
+    CudaPathTrace = 4,
+    Count = 5,
+};
+
 struct WindowingPushConstant {
     glm::mat4 invViewProj; // 64 bytes
     glm::mat4 prevViewProj; // 64 bytes

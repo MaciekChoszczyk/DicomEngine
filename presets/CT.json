@@ -67,8 +67,8 @@
     },
     {
       "name": "Angio / Contrast Vessels",
-      "windowCenter": 300.0,
-      "windowWidth": 900.0,
+      "windowCenter": 155.0,
+      "windowWidth": 501.0,
       "tfPoints": [
         {
           "pos": 0.00,
@@ -76,19 +76,19 @@
           "color": [ 0.00, 0.00, 0.00 ]
         },
         {
-          "pos": 0.35,
+          "pos": 0.315,
           "alpha": 0.00,
-          "color": [ 0.50, 0.05, 0.05 ]
+          "color": [ 0.45, 0.03, 0.03 ]
         },
         {
-          "pos": 0.55,
-          "alpha": 0.75,
-          "color": [ 0.92, 0.12, 0.10 ]
+          "pos": 0.34,
+          "alpha": 0.62,
+          "color": [ 0.90, 0.10, 0.10 ]
         },
         {
-          "pos": 0.85,
-          "alpha": 0.95,
-          "color": [ 0.98, 0.85, 0.75 ]
+          "pos": 0.38,
+          "alpha": 0.35,
+          "color": [ 0.96, 0.92, 0.85 ]
         },
         {
           "pos": 1.00,
@@ -100,7 +100,7 @@
     {
       "name": "Airway / Lungs (Low Density)",
       "windowCenter": -500.0,
-      "windowWidth": 1500.0,
+      "windowWidth": 1000.0,
       "tfPoints": [
         {
           "pos": 0.00,
@@ -108,19 +108,120 @@
           "color": [ 0.00, 0.00, 0.00 ]
         },
         {
-          "pos": 0.15,
-          "alpha": 0.08,
-          "color": [ 0.20, 0.55, 0.90 ]
+          "pos": 0.13,
+          "alpha": 0.00,
+          "color": [ 0.05, 0.35, 0.75 ]
         },
         {
-          "pos": 0.45,
-          "alpha": 0.35,
-          "color": [ 0.85, 0.45, 0.40 ]
+          "pos": 0.28,
+          "alpha": 0.14,
+          "color": [ 0.20, 0.65, 1.00 ]
         },
         {
-          "pos": 0.80,
-          "alpha": 0.90,
-          "color": [ 0.95, 0.92, 0.88 ]
+          "pos": 0.65,
+          "alpha": 0.00,
+          "color": [ 0.00, 0.00, 0.00 ]
+        },
+        {
+          "pos": 1.00,
+          "alpha": 0.00,
+          "color": [ 0.00, 0.00, 0.00 ]
+        }
+      ]
+    },
+    {
+      "name": "CBCT - Clean Bone & Enamel",
+      "windowCenter": 750.0,
+      "windowWidth": 1800.0,
+      "tfPoints": [
+        {
+          "pos": 0.00,
+          "alpha": 0.00,
+          "color": [ 0.00, 0.00, 0.00 ]
+        },
+        {
+          "pos": 0.35,
+          "alpha": 0.00,
+          "color": [ 0.48, 0.24, 0.15 ]
+        },
+        {
+          "pos": 0.44,
+          "alpha": 0.38,
+          "color": [ 0.85, 0.70, 0.55 ]
+        },
+        {
+          "pos": 0.60,
+          "alpha": 0.88,
+          "color": [ 0.96, 0.94, 0.88 ]
+        },
+        {
+          "pos": 1.00,
+          "alpha": 1.00,
+          "color": [ 1.00, 1.00, 1.00 ]
+        }
+      ]
+    },
+    {
+      "name": "CBCT - Glass Teeth & Blue Pulp Canals",
+      "windowCenter": 1146.0,
+      "windowWidth": 459.0,
+      "tfPoints": [
+        {
+          "pos": 0.00,
+          "alpha": 0.00,
+          "color": [ 0.00, 0.00, 0.00 ]
+        },
+        {
+          "pos": 0.50,
+          "alpha": 0.00,
+          "color": [ 0.00, 0.27, 0.80 ]
+        },
+        {
+          "pos": 0.562,
+          "alpha": 0.58,
+          "color": [ 0.00, 0.47, 1.00 ]
+        },
+        {
+          "pos": 0.653,
+          "alpha": 0.10,
+          "color": [ 1.00, 1.00, 1.00 ]
+        },
+        {
+          "pos": 1.00,
+          "alpha": 0.14,
+          "color": [ 1.00, 1.00, 1.00 ]
+        }
+      ]
+    },
+    {
+      "name": "CBCT - Soft Tissue & Bone",
+      "windowCenter": 650.0,
+      "windowWidth": 2000.0,
+      "tfPoints": [
+        {
+          "pos": 0.00,
+          "alpha": 0.00,
+          "color": [ 0.00, 0.00, 0.00 ]
+        },
+        {
+          "pos": 0.28,
+          "alpha": 0.00,
+          "color": [ 0.55, 0.05, 0.08 ]
+        },
+        {
+          "pos": 0.32,
+          "alpha": 0.05,
+          "color": [ 0.85, 0.12, 0.14 ]
+        },
+        {
+          "pos": 0.48,
+          "alpha": 0.18,
+          "color": [ 0.92, 0.78, 0.68 ]
+        },
+        {
+          "pos": 0.58,
+          "alpha": 0.92,
+          "color": [ 0.98, 0.97, 0.95 ]
         },
         {
           "pos": 1.00,

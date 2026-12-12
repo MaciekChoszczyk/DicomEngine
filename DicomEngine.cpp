@@ -81,8 +81,12 @@ DicomEngine::DicomEngine()
 	//if (!DicomLoader::LoadJp2Directory("D:/Dicom/_28.128um_UCL-ZCR-2629_heart_complete-organ_pag-0.11_0.09_jp2_", volume, 0.028128)) {
 	//	throw std::runtime_error("Failed to load JP2 volume!");
 	//}
+	
+	//if (!DicomLoader::LoadFile("D:/Dicom/ImplaStation-DEMO-DICOM.dcm", volume)) {
+	//	throw std::runtime_error("Failed to load DICOM file!");
+	//}
 
-	if (!DicomLoader::LoadDirectory("D:/Dicom/cptac_stad/C3L-06423/2012-04-06-42581/7-Body 1.0 CE  1.0 abdomen CE-25512", volume)) {
+	if (!DicomLoader::LoadDirectory("D:/Dicom/covid_19_ny_sbu/A729169/1900-12-31-CT CHEST PULMONARY ANGIO WITH IV CON-34628/8-CTA 0.5 CE-30001", volume)) {
 		throw std::runtime_error("Failed to load DICOM file!");
 	}
 
@@ -178,35 +182,14 @@ void DicomEngine::run() {
 	while (!vulkanWindow.shouldClose()) {
 		vulkanWindow.pollEvents();
 
-		float currentTime = static_cast<float>(glfwGetTime());
-		deltaTime = currentTime - lastFrame;
-		lastFrame = currentTime;
-		bool isMoving = (glfwGetMouseButton(vulkanWindow.getGLFWwindow(), GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS);
+		bool uiCapturesMouse = vulkanUI && ImGui::GetIO().WantCaptureMouse;
+		FrameState frame = inputHandler.update(inputManager, *camera, uiCapturesMouse);
 
-		if (isMoving) {
-			camera->update(inputManager, deltaTime);
-		}
-
-		if (inputManager.isKeyPressed(GLFW_KEY_1)) {
-			currentRenderMode = RenderMode::PathTrace;
-			frameIndex = 0; 
-		}
-
-		if (inputManager.isKeyPressed(GLFW_KEY_2)) {
-			currentRenderMode = RenderMode::Dvr;
-		}
-
-		if (inputManager.isKeyPressed(GLFW_KEY_3)) {
-			currentRenderMode = RenderMode::Mip;
-		}
-
-		if (inputManager.isKeyPressed(GLFW_KEY_4)) {
-			currentRenderMode = RenderMode::CudaMip;
-		}
-
-		if (inputManager.isKeyPressed(GLFW_KEY_5)) {
-			currentRenderMode = RenderMode::CudaPathTrace;
-			frameIndex = 0; 
+		if (frame.requestedRenderMode && currentRenderMode != *frame.requestedRenderMode) {
+			currentRenderMode = *frame.requestedRenderMode;
+			if (frame.resetAccumulation) {
+				frameIndex = 0;
+			}
 		}
 
 		auto commandBuffer = vulkanRenderer->beginFrame();
@@ -229,9 +212,9 @@ void DicomEngine::run() {
 
 			pushConstants.invViewProj = invViewProj;
 			pushConstants.cameraPos = glm::vec4(camera->getPosition(), 1.0f);
-			pushConstants.time = currentTime;
+			pushConstants.time = frame.time;
 			pushConstants.frameIndex = frameIndex;
-			pushConstants.renderMode = isMoving ? 6 : 1;
+			pushConstants.renderMode = frame.isCameraMoving ? 6 : 1;
 
 			
 			VkImage sourceImageToBlit = VK_NULL_HANDLE;
@@ -242,14 +225,14 @@ void DicomEngine::run() {
 				cudaCtx.outputSurface = cudaResources->getOutputSurface();
 				cudaCtx.width = extent.width;
 				cudaCtx.height = extent.height;
-				cudaCtx.time = currentTime;
+				cudaCtx.time = frame.time;
 				cudaCtx.pc = pushConstants;
 				cudaCtx.volumeTex3D = cudaResources->getVolumeTexture();
 				cudaCtx.tfTex1d = cudaResources->getTransferFunctionTexture();
 
 				uint32_t anyMorph = (256u | 1024u | 2048u);
 				if ((pushConstants.clipFlags & anyMorph) != 0u && (pushConstants.clipFlags & 512u) != 0u) {
-					pushConstants.morphFactor = 0.5f - 0.5f * cosf(currentTime * 1.4f);
+					pushConstants.morphFactor = 0.5f - 0.5f * cosf(frame.time * 1.4f);
 					frameIndex = 0;
 					pushConstants.frameIndex = 0;
 				}

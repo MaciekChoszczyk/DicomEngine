@@ -1,2 +1,5 @@
 # from dicomEngine, delete VulkanRenderPass, VulkanFramebuffers and switch to dynamic rendering vulkan 1.3+
 
+# texel, cudaPathtracing assert if works as expected for wide scans
+
+# add nanovdb + 8x8x8/16x16x16 sample sigma_max

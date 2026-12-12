@@ -357,6 +357,9 @@ void VulkanUI::renderTransferFunctionControls(UIState& state, std::vector<TFCont
 		std::ofstream out("presets/custom.json");
 		out << root.dump(2);
 		reloadPresets();
+		if (!presets.empty()) {
+			selectedPreset = static_cast<int>(presets.size()) - 1;
+		}
 	}
 	ImGui::Separator();
 

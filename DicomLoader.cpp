@@ -102,31 +102,40 @@ std::vector<float> DicomLoader::VolumeData::computeHistogram(int numBins) const 
 }
 
 bool DicomLoader::LoadFile(const std::string& filePath, VolumeData& outVolume) {
-	gdcm::ImageReader reader;
-	reader.SetFileName(filePath.c_str());
+    gdcm::ImageReader reader;
+    reader.SetFileName(filePath.c_str());
 
-	if (!reader.Read()) {
-		std::cerr << "DicomLoader Failed to read Dicom file: " << filePath << '\n';
-		return false;
-	}
+    if (!reader.Read()) {
+        std::cerr << "DicomLoader Failed to read Dicom file: " << filePath << '\n';
+        return false;
+    }
 
-	const gdcm::Image& image = reader.GetImage();
+    const gdcm::Image& image = reader.GetImage();
 
-	const unsigned int* dims = image.GetDimensions();
-	outVolume.width = dims[0];
-	outVolume.height = dims[1];
-	if (image.GetNumberOfDimensions() > 2) {
-		outVolume.depth = dims[2];
-	}
+    outVolume.rescaleSlope = image.GetSlope();
+    outVolume.rescaleIntercept = image.GetIntercept();
 
-	unsigned long bufferLength = image.GetBufferLength();
-	outVolume.pixelData.resize(bufferLength);
-	image.GetBuffer(reinterpret_cast<char*>(outVolume.pixelData.data()));
+    const unsigned int* dims = image.GetDimensions();
+    outVolume.width = dims[0];
+    outVolume.height = dims[1];
+    outVolume.depth = (image.GetNumberOfDimensions() > 2) ? dims[2] : 1;
 
-	std::cout << "DicomLoader Loaded Dicom file: " << filePath << " Width " << outVolume.width << " Height "
-		<< outVolume.height << " Depth " << outVolume.depth << " BufferLength " << bufferLength << '\n';
+    const double* spacing = image.GetSpacing();
+    outVolume.spacingX = (spacing[0] > 0.0001) ? spacing[0] : 1.0;
+    outVolume.spacingY = (spacing[1] > 0.0001) ? spacing[1] : 1.0;
+    outVolume.spacingZ = (image.GetNumberOfDimensions() > 2 && spacing[2] > 0.0001) ? spacing[2] : outVolume.spacingX;
 
-	return true;
+    unsigned long bufferLength = image.GetBufferLength();
+    outVolume.pixelData.resize(bufferLength);
+    image.GetBuffer(reinterpret_cast<char*>(outVolume.pixelData.data()));
+
+    std::cout << "DicomLoader Loaded Multi-frame DICOM: " << filePath
+        << " (" << outVolume.width << "x" << outVolume.height << "x" << outVolume.depth << ")"
+        << " Slope: " << outVolume.rescaleSlope
+        << " Intercept: " << outVolume.rescaleIntercept
+        << " Spacing: " << outVolume.spacingX << "x" << outVolume.spacingY << "x" << outVolume.spacingZ << '\n';
+
+    return true;
 }
 
 bool DicomLoader::LoadDirectory(const std::string& directoryPath, VolumeData& outVolume) {

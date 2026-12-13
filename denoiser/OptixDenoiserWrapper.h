@@ -10,10 +10,8 @@ public:
 	OptixDenoiserWrapper() = default;
 	~OptixDenoiserWrapper();
 
-	// Inicjalizuje denoiser dla zadanej rozdzielczości na AKTUALNYM kontekście CUDA
 	bool init(uint32_t width, uint32_t height);
 
-	// Odszumia liniowy bufor HDR (input -> output) na tym samym strumieniu co Path Tracer
 	bool denoise(const float4* d_inputHDR, const float4* d_albedoHDR, const float4* d_normalHDR, float4* d_outputHDR, cudaStream_t stream);
 
 	void destroy();

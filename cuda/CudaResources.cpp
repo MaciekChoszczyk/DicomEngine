@@ -124,9 +124,9 @@ void CudaResources::releaseTransferFunction1D() noexcept {
 void CudaResources::uploadTransferFunction1D(const float4* rgbaData, uint32_t width) {
 	releaseTransferFunction1D();
 
-	// 4 kanały po 32-bit float (R, G, B, Alpha)
+	
 	cudaChannelFormatDesc channelDesc = cudaCreateChannelDesc(32, 32, 32, 32, cudaChannelFormatKindFloat);
-	cudaExtent extent = make_cudaExtent(width, 0, 0); // height = 0 i depth = 0 oznacza teksturę 1D
+	cudaExtent extent = make_cudaExtent(width, 0, 0);
 
 	checkCuda(cudaMalloc3DArray(&tfArray, &channelDesc, extent), "Failed to allocate 1D TF array");
 
@@ -143,10 +143,10 @@ void CudaResources::uploadTransferFunction1D(const float4* rgbaData, uint32_t wi
 	resDesc.res.array.array = tfArray;
 
 	cudaTextureDesc texDesc{};
-	texDesc.addressMode[0] = cudaAddressModeClamp; // wartość spoza [0, 1] przykleja się do krawędzi
-	texDesc.filterMode = cudaFilterModeLinear;     // sprzętowa interpolacja liniowa między punktami LUT
-	texDesc.readMode = cudaReadModeElementType;    // odczytujemy bezpośrednio float4 (bez normalizacji)
-	texDesc.normalizedCoords = 1;                  // próbkujemy współrzędną u w [0.0, 1.0]
+	texDesc.addressMode[0] = cudaAddressModeClamp;
+	texDesc.filterMode = cudaFilterModeLinear;     
+	texDesc.readMode = cudaReadModeElementType;    
+	texDesc.normalizedCoords = 1;                  
 
 	checkCuda(cudaCreateTextureObject(&tfTex1d, &resDesc, &texDesc, nullptr), "Failed to create 1D TF texture");
 }

@@ -1,5 +1,4 @@
 ﻿#include "DicomEngine.h"
-#include "DicomLoader.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -10,7 +9,7 @@
 
 void DicomEngine::startAsyncVolumeLoad(const std::filesystem::path& path) {
 	if (pendingVolumeLoad.valid()) {
-		return; // jedno ladowanie w toku
+		return; 
 	}
 	pendingVolumeLoad = std::async(std::launch::async, [path]() {
 		return VolumeScene::prepareFromPath(path);

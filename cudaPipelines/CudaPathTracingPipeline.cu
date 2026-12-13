@@ -95,7 +95,7 @@ namespace {
 		float3 targetUVW = uvw;
 
 		if (morphMode & 256u) {
-			// 1. DONUT (Torus) — promienie dobrane tak, by rogi (1.41 * 0.26 + 0.44 = 0.80 < 1.0) nie uciekały za AABB!
+			// 1. DONUT (Torus)
 			const float majorR = 0.44f;
 			const float minorR = 0.26f;
 
@@ -108,11 +108,11 @@ namespace {
 				(angle / 6.2831853f) + 0.5f
 			);
 		} else if (morphMode & 1024u) {
-			// 2. DNA TWIST — skręcenie wolumenu o 360 stopni wzdłuż wysokości Y
+			// 2. DNA TWIST 
 			float twistAngle = p.y * 3.14159265f;
 			float c = cosf(twistAngle);
 			float s = sinf(twistAngle);
-			// Lekkie zwężenie (1.38f), żeby obracające się rogi nie zahaczyły o ściany AABB
+			
 			float rx = (p.x * c - p.z * s) * 1.38f;
 			float rz = (p.x * s + p.z * c) * 1.38f;
 
@@ -122,11 +122,11 @@ namespace {
 				rz * 0.5f + 0.5f
 			);
 		} else if (morphMode & 2048u) {
-			// 3. SPHERIZE — zwinięcie skanu w idealną kulę zawieszoną wewnątrz AABB
+			// 3. SPHERIZE 
 			float r = length3(p);
 			if (r > 1e-5f) {
 				float maxAxis = fmaxf(fabsf(p.x), fmaxf(fabsf(p.y), fabsf(p.z)));
-				// Mapowanie kuli na sześcian + margines bezpieczeństwa 1.15f
+
 				float scale = (r / fmaxf(maxAxis, 1e-4f)) * 1.15f;
 				float3 sp = p * scale;
 				targetUVW = make_float3(
@@ -151,14 +151,14 @@ namespace {
 
 	__device__ inline float evalShapeSDF(float3 p, uint32_t flags, float4 offsets) {
 		if (flags & 32u) {
-			// TORUS ("Donut") — od razu zostawia anatomiczny pierścień (Invert drąży tunel)
+			// TORUS
 			float majorR = clampf(0.45f + offsets.x * 0.40f, 0.12f, 0.85f);
 			float minorR = clampf(0.22f + offsets.w * 0.18f, 0.05f, 0.45f);
 			float qx = sqrtf(p.x * p.x + p.z * p.z) - majorR;
 			return sqrtf(qx * qx + p.y * p.y) - minorR;
 		}
 		if (flags & 64u) {
-			// GYROID 3D (struktura gąbczasta / metamateriał)
+			// GYROID 3D
 			float freq = clampf(6.0f + offsets.x * 5.0f, 1.5f, 14.0f);
 			float thickness = clampf(0.25f + offsets.w * 0.5f, -0.4f, 0.8f);
 			float3 sp = p * freq;
@@ -166,10 +166,7 @@ namespace {
 			return (g / freq) - (thickness / freq);
 		}
 		if (flags & 128u) {
-			// RADIAL 360 CUT (cięcie wachlarzowe 0-360° wokół osi w środku skanu)
-			// offsets.x = kąt rozwarcia wycięcia [-1..1] -> [0..360°]
-			// offsets.y = obrót całego wycięcia dookoła osi [-1..1] -> [-180..180°]
-			// offsets.z = przesunięcie osi obrotu w lewo/prawo (X)
+			// RADIAL 360 CUT
 			float halfSweep = clampf((offsets.x + 1.0f) * 0.5f, 0.0f, 1.0f) * 3.14159265f;
 			if (halfSweep <= 0.001f) return -1.0f;
 			if (halfSweep >= 3.140f) return 1.0f;
@@ -178,13 +175,11 @@ namespace {
 			float dx = p.x - offsets.z;
 			float dy = p.y;
 
-			// Obrót układu tak, aby środek wycięcia leżał na osi +X
 			float ca = cosf(rotAngle);
 			float sa = sinf(rotAngle);
 			float rx = dx * ca + dy * sa;
 			float ry = fabsf(-dx * sa + dy * ca);
 
-			// Dokładna odległość Euklidesowa od krawędzi sektora kątowego
 			float cx = cosf(halfSweep);
 			float cy = sinf(halfSweep);
 			float proj = fmaxf(rx * cx + ry * cy, 0.0f);
@@ -193,7 +188,7 @@ namespace {
 			float dist = sqrtf(ex * ex + ey * ey);
 
 			float angle = atan2f(ry, rx);
-			return (angle < halfSweep) ? dist : -dist; // > 0 wewnątrz kąta (wycięte)
+			return (angle < halfSweep) ? dist : -dist; 
 		}
 		return -1.0f;
 	}
@@ -204,8 +199,8 @@ namespace {
 		float3& outCutNormal
 	) {
 		outCutNormal = make_float3(0.0f, 1.0f, 0.0f);
-		uint32_t activePlanes = pc.clipFlags & 0x07u;  // bity 0, 1, 2 (X, Y, Z)
-		uint32_t activeShapes = pc.clipFlags & 0xE0u;  // bity 5, 6, 7 (32=Torus, 64=Gyroid, 128=Circular)
+		uint32_t activePlanes = pc.clipFlags & 0x07u;  
+		uint32_t activeShapes = pc.clipFlags & 0xE0u;  
 
 		if (activePlanes == 0u && activeShapes == 0u) {
 			return -1.0f;
@@ -219,12 +214,10 @@ namespace {
 
 		float sdf = -1e5f;
 
-		// 1. Tryby kształtów 3D (Torus / Gyroid / Circular Cut)
 		if (activeShapes != 0u) {
 			float4 off = make_float4(pc.clipOffsets.x, pc.clipOffsets.y, pc.clipOffsets.z, pc.clipOffsets.w);
 			sdf = evalShapeSDF(p, pc.clipFlags, off);
 
-			// Numeryczny gradient SDF dla gładkich odbić na ścianach cięcia
 			const float eps = 0.002f;
 			float gx = evalShapeSDF(make_float3(p.x + eps, p.y, p.z), pc.clipFlags, off) - sdf;
 			float gy = evalShapeSDF(make_float3(p.x, p.y + eps, p.z), pc.clipFlags, off) - sdf;
@@ -234,7 +227,7 @@ namespace {
 				outCutNormal = normalize3(g);
 			}
 		}
-		// 2. Klasyczne płaszczyzny X, Y, Z
+		
 		else {
 			bool keepBlockMode = (pc.clipFlags & 16u) != 0u;
 			sdf = keepBlockMode ? -1e5f : 1e5f;
@@ -262,7 +255,7 @@ namespace {
 			}
 		}
 
-		// Bit 3 (8u): Invert
+		
 		if (pc.clipFlags & 8u) {
 			sdf = -sdf;
 			outCutNormal = outCutNormal * -1.0f;
@@ -286,7 +279,7 @@ namespace {
 		sample.normal = make_float3(0.0f, 1.0f, 0.0f);
 		sample.surfaceFactor = 0.0f;
 
-		// 1. Przejście ze współrzędnych świata do współrzędnych tekstury [0, 1]
+		
 		float3 uvw = (worldPos - boxMin) / (boxMax - boxMin);
 		uvw.y = 1.0f - uvw.y;
 
@@ -308,7 +301,6 @@ namespace {
 			return sample;
 		}
 
-		// 2. Odczyt HU i sprawdzenie okna (Center / Width)
 		float hu = sampleRawHU(volumeTex, uvw, pc);
 		float safeWidth = fmaxf(pc.windowWidth, 1.0f);
 		float windowMin = pc.windowCenter - 0.5f * safeWidth;
@@ -318,18 +310,16 @@ namespace {
 			return sample;
 		}
 
-		// 3. Odczyt koloru i bazowej nieprzezroczystości z Transfer Function 1D
+		
 		float normHU = clampf((hu - windowMin) / safeWidth, 0.0f, 1.0f);
 		float4 tf = tex1D<float4>(tfTex, normHU);
 
-		// EARLY-OUT: jeśli woksel jest przezroczysty, nie marnujemy 6 odczytów na gradient!
-
-		// 0.002
+		
 		if (tf.w < 0.002f) {
 			return sample;
 		}
 
-		// 4. Obliczenie gradientu 3D (różnice centralne w osiach X, Y, Z)
+		
 		float dx = sampleRawHU(volumeTex, make_float3(uvw.x + texelStep.x, uvw.y, uvw.z), pc)
 			- sampleRawHU(volumeTex, make_float3(uvw.x - texelStep.x, uvw.y, uvw.z), pc);
 		float dy = sampleRawHU(volumeTex, make_float3(uvw.x, uvw.y + texelStep.y, uvw.z), pc)
@@ -337,22 +327,18 @@ namespace {
 		float dz = sampleRawHU(volumeTex, make_float3(uvw.x, uvw.y, uvw.z + texelStep.z), pc)
 			- sampleRawHU(volumeTex, make_float3(uvw.x, uvw.y, uvw.z - texelStep.z), pc);
 
-		// Normalizujemy względem windowWidth (skala niezależna od presetu CT / HiP-CT)
-		// Uwaga na znak Y: oś Y w teksturze jest odwrócona (1.0 - y), więc gradient w świecie ma +dy
+		
 		float3 grad = make_float3(-dx, dy, -dz) / safeWidth;
 		float gradMag = length3(grad);
 
-		// Wektor normalny wskazuje od wnętrza tkanki na zewnątrz
+		
 		if (gradMag > 1e-5f) {
 			sample.normal = grad * (1.0f / gradMag);
 		}
 
-		// Współczynnik powierzchniowości (0 = jednorodne wnętrze, 1 = wyraźna krawędź tkanki)
+		
 		sample.surfaceFactor = clampf(gradMag * 22.0f, 0.0f, 1.0f);
 
-		// 5. GRADIENT OPACITY MODULATION:
-		// Jednorodny miąższ (niski gradient) ma obniżoną ekstynkcję (brak "waty"),
-		// a granice struktur (wysoki gradient) zachowują pełną ostrość.
 		float edgeModulation = lerp3(
 			make_float3(0.05f, 0.0f, 0.0f),
 			make_float3(1.0f, 0.0f, 0.0f),
@@ -363,7 +349,6 @@ namespace {
 
 		sample.extinction = powf(tf.w, 1.35f) * 320.0f * edgeModulation;
 
-		// Konwersja koloru TF z przestrzeni sRGB (ImGui) do przestrzeni liniowej fizyki światła
 		sample.albedo = powf3(make_float3(
 			clampf(tf.x, 0.0f, 1.0f),
 			clampf(tf.y, 0.0f, 1.0f),
@@ -384,10 +369,10 @@ namespace {
 
 	__device__ inline float3 evalStudioEnvironment(float3 rayDir) {
 		float up = clampf(rayDir.y * 0.5f + 0.5f, 0.0f, 1.0f);
-		float3 groundColor = make_float3(0.18f, 0.22f, 0.28f); // chłodne odbicie od podłogi
-		float3 skyColor = make_float3(1.15f, 1.10f, 1.05f); // jasna, ciepła kopuła studyjna
+		float3 groundColor = make_float3(0.18f, 0.22f, 0.28f); 
+		float3 skyColor = make_float3(1.15f, 1.10f, 1.05f); 
 
-		// Silniejszy softbox z góry-przodu, żeby od razu było widać cieniowanie 3D
+		
 		float3 softboxDir = normalize3(make_float3(0.55f, 0.75f, 0.45f));
 		float softbox = powf(clampf(dot3(rayDir, softboxDir), 0.0f, 1.0f), 8.0f) * 2.5f;
 
@@ -466,11 +451,11 @@ namespace {
 		float invSigmaMax = 1.0f / sigmaMax;
 
 		for (int step = 0; step < MAX_TRACKING_STEPS; ++step) {
-			// Losujemy wykładniczą długość kroku dla jednorodnej majoryanty sigmaMax
+			
 			float xi = fmaxf(randFloat(seed), 1e-6f);
 			t -= logf(xi) * invSigmaMax;
 
-			// Jeśli wyszliśmy poza pudełko wolumenu — brak zderzenia
+			
 			if (t >= tExit) {
 				return false;
 			}
@@ -478,7 +463,7 @@ namespace {
 			float3 pos = rayOrigin + rayDir * t;
 			TissueSample tissue = sampleTissue(volumeTex, tfTex, pos, boxMin, boxMax, texelStep, pc);
 
-			// Akceptujemy kolizję z prawdopodobieństwem sigma_t / sigmaMax (w przeciwnym razie null-collision)
+			
 			if (tissue.extinction > 0.0f && randFloat(seed) < (tissue.extinction * invSigmaMax)) {
 				outHitPos = pos;
 				outHitTissue = tissue;
@@ -512,8 +497,7 @@ namespace {
 			return 1.0f;
 		}
 
-		// Mniejsza liczba kroków i lekko większy krok dla promieni cienia znacznie przyspiesza FPS,
-		// a miękkość cieni w wolumenie ukrywa wariancję.
+	
 		constexpr int MAX_SHADOW_STEPS = 192;
 		float shadowSigmaMax = sigmaMax * 0.75f;
 		float invSigmaMax = 1.0f / shadowSigmaMax;
@@ -533,11 +517,11 @@ namespace {
 			TissueSample tissue = sampleTissue(volumeTex, tfTex, pos, boxMin, boxMax, texelStep, pc);
 
 			if (tissue.extinction > 0.0f) {
-				// Zamiast przerywać promień zero-jedynkowo, tłumimy transmitancję o (1 - sigma_t / sigmaMax)
+				
 				float atten = clampf(1.0f - (tissue.extinction * invSigmaMax), 0.0f, 1.0f);
 				transmittance *= atten;
 
-				// Optymalizacja: jeśli cień jest już praktycznie czarny, przerywamy pętlę
+				
 				if (transmittance < 0.005f) {
 					return 0.0f;
 				}
@@ -576,24 +560,24 @@ namespace {
 		float ndoth = fmaxf(dot3(normal, halfVec), 0.0f);
 		float vdoth = fmaxf(dot3(viewDir, halfVec), 0.0f);
 
-		// 1. NDF: Trowbridge-Reitz GGX
+	
 		float a = roughness * roughness;
 		float a2 = a * a;
 		float denom = (ndoth * ndoth) * (a2 - 1.0f) + 1.0f;
 		float D = a2 / (PI * denom * denom + 1e-6f);
 
-		// 2. Geometria: Smith-Schlick GGX
+	
 		float k = (roughness + 1.0f) * (roughness + 1.0f) * 0.125f;
 		float g1V = ndotv / (ndotv * (1.0f - k) + k);
 		float g1L = ndotl / (ndotl * (1.0f - k) + k);
 		float G = g1V * g1L;
 
-		// 3. Fresnel (F0 = 0.04 dla tkanek/kości)
+		
 		float F = fresnelSchlick(vdoth, 0.04f);
 
 		float spec = (D * G * F) / (4.0f * ndotv * ndotl + 1e-4f);
 
-		// Zachowanie energii: światło odbite lustrzanie (F) nie wnika pod powierzchnię (1 - F)
+		
 		float3 diffuse = albedo * ((1.0f - F) * (1.0f / PI));
 		float3 specular = make_float3(spec, spec, spec);
 
@@ -626,7 +610,7 @@ namespace {
 			normal * cosTheta
 		);
 
-		// Odbicie wektora -viewDir względem wylosowanej mikrofasetki halfVec
+		
 		float3 lightDir = normalize3(halfVec * (2.0f * dot3(viewDir, halfVec)) - viewDir);
 
 		float ndotl = dot3(normal, lightDir);
@@ -645,7 +629,6 @@ namespace {
 		float G = g1V * g1L;
 		float F = fresnelSchlick(vdoth, 0.04f);
 
-		// Waga Monte Carlo po skróceniu D(h) z PDF-em próbkowania GGX
 		float w = (F * G * vdoth) / (ndotv * ndoth + 1e-4f);
 		outWeight = make_float3(w, w, w);
 		return lightDir;
@@ -673,15 +656,13 @@ namespace {
 		float r2 = (randFloat(seed) * 2.0f - 1.0f) * 0.06f;
 		float3 lightDir = normalize3(baseKeyDir + tangent * r1 + bitangent * r2);
 
-		// 1. Wkład powierzchniowy (dyfuzyjny zabarwiony tkanką + biały połysk GGX)
+
 		constexpr float TISSUE_ROUGHNESS = 0.35f;
 		float3 surfaceScatter = evalSurfaceBRDF(tissue.normal, viewDir, lightDir, tissue.albedo, TISSUE_ROUGHNESS);
 
-		// 2. Wkład objętościowy (rozpraszanie podpowierzchniowe zabarwione tkanką)
 		float cosTheta = dot3(viewDir * -1.0f, lightDir);
 		float3 volumeScatter = tissue.albedo * evalHenyeyGreenstein(cosTheta, 0.65f);
 
-		// Mieszamy powierzchnię i objętość zgodnie z ostrością gradientu (surfaceFactor)
 		float3 scatterColor = lerp3(volumeScatter, surfaceScatter, tissue.surfaceFactor);
 
 		if (fmaxf_elem(scatterColor) <= 1e-5f) {
@@ -695,7 +676,7 @@ namespace {
 		);
 
 		float3 direct = keyRadiance * scatterColor * visibility;
-		return clampRadiance(direct, 8.0f); // ochrona przed fireflies z NEE
+		return clampRadiance(direct, 8.0f); 
 	}
 
 
@@ -728,7 +709,7 @@ namespace {
 		constexpr float SIGMA_MAX = 320.0f;
 		const float3 cameraBgColor = make_float3(0.0f, 0.0f, 0.0f);
 
-		// 4 próbki na piksel podczas ruchu kamery/cięć (frameIndex == 0), 1 próbka w spoczynku
+		
 		int spp = (pc.frameIndex == 0) ? 2 : 1;
 
 		float3 totalRadiance = make_float3(0.0f, 0.0f, 0.0f);
@@ -780,7 +761,6 @@ namespace {
 					break;
 				}
 
-				// Zapisujemy Albedo i Normal pierwszego trafienia jako Guide Layers dla OptiX Denoiser
 				if (bounce == 0) {
 					primaryAlbedo = primaryAlbedo + hitTissue.albedo;
 					primaryNormal = primaryNormal + hitTissue.normal;

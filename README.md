@@ -7,5 +7,12 @@
 
 ### 📷 Visual Showcase
 
-| <img src="docs/img/S3.png" width="460"/> | <img src="docs/img/S1.png" width="460"/> |
-| <img src="docs/img/S2.png" width="460"/> | <img src="docs/img/S4.png" width="460"/> |
+<p align="center">
+  <img src="docs/img/S7.png" width="925" alt="CBCT Dental Arch Path Tracing"/>
+</p>
+
+| | |
+| :---: | :---: |
+| <img src="docs/img/S3.png" width="460" alt="Chest CT Angiography & Transfer Function"/> | <img src="docs/img/S2.png" width="460" alt="High-Resolution JP2 Heart"/> |
+| <img src="docs/img/S1.png" width="460" alt="Thoracic Cage & Vessels"/> | <img src="docs/img/S4.png" width="460" alt="Pulmonary Vasculature"/> |
+| <img src="docs/img/S5.png" width="460" alt="Axial Lung Cross-Section"/> | <img src="docs/img/S6.png" width="460" alt="Abdominal CT Volume"/> |

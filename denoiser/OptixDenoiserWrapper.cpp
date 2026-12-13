@@ -5,20 +5,19 @@
 #include <optix_function_table_definition.h>
 
 static void optixLogCallback(unsigned int level, const char* tag, const char* message, void* /*cbdata*/) {
-	if (level <= 2) { // Logujemy tylko błędy i ostrzeżenia, żeby nie śmiecić w konsoli
+	if (level <= 2) { 
 		std::cerr << "[OptiX " << tag << " Lvl " << level << "]: " << message << std::endl;
 	}
 }
 
 bool OptixDenoiserWrapper::init(uint32_t width, uint32_t height) {
-	destroy(); // Bezpieczne czyszczenie przy ewentualnym resize okna
+	destroy(); 
 
 	m_width = width;
 	m_height = height;
 
-	// 1. Pobieramy istniejący kontekst CUDA utworzony przez silnik (nie tworzymy nowego!)
 	if (cuCtxGetCurrent(&m_cudaContext) != CUDA_SUCCESS || m_cudaContext == nullptr) {
-		// Fallback: jeśli kontekst nie był jeszcze przypięty do wątku, wymuszamy inicjalizację Runtime API
+		
 		cudaFree(0);
 		if (cuCtxGetCurrent(&m_cudaContext) != CUDA_SUCCESS || m_cudaContext == nullptr) {
 			std::cerr << "[Denoiser] Brak aktywnego kontekstu CUDA!" << std::endl;
@@ -26,7 +25,7 @@ bool OptixDenoiserWrapper::init(uint32_t width, uint32_t height) {
 		}
 	}
 
-	// 2. Ładujemy tablicę funkcji sterownika OptiX (nvoptix.dll)
+	
 	OptixResult res = optixInit();
 	if (res != OPTIX_SUCCESS) {
 		std::cerr << "[Denoiser] Blad optixInit: " << res << std::endl;
@@ -42,7 +41,7 @@ bool OptixDenoiserWrapper::init(uint32_t width, uint32_t height) {
 		return false;
 	}
 
-	// 3. Model HDR (przestrzenny U-Net dla liniowej radiancji bez wektorów ruchu)
+	
 	OptixDenoiserOptions denoiserOpts = {};
 	denoiserOpts.guideAlbedo = 1;
 	denoiserOpts.guideNormal = 1;
@@ -52,7 +51,7 @@ bool OptixDenoiserWrapper::init(uint32_t width, uint32_t height) {
 		return false;
 	}
 
-	// 4. Alokacja pamięci roboczej (State + Scratch) w VRAM dla danej rozdzielczości
+	
 	OptixDenoiserSizes sizes = {};
 	optixDenoiserComputeMemoryResources(m_denoiser, m_width, m_height, &sizes);
 	m_stateSize = sizes.stateSizeInBytes;
@@ -92,7 +91,6 @@ void OptixDenoiserWrapper::destroy() {
 		optixDeviceContextDestroy(m_optixContext);
 		m_optixContext = nullptr;
 	}
-	// Uwaga: NIE niszczymy m_cudaContext, bo należy do głównego silnika!
 }
 
 bool OptixDenoiserWrapper::denoise(const float4* d_inputHDR, const float4* d_albedoHDR, const float4* d_normalHDR, float4* d_outputHDR, cudaStream_t stream) {

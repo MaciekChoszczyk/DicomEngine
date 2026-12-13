@@ -75,7 +75,7 @@ void main() {
 	for (int i = 0; i < NUM_STEPS; ++i) {
 		vec3 currentPos = rayOrigin + t * rayDir;
 		vec3 uvw = (currentPos - boxMin) / pc.volumeScale.xyz;
-		uvw.y = 1.0 - uvw.y; // Odwrócenie osi Y
+		uvw.y = 1.0 - uvw.y; 
 
 		if (uvw.x > 0.12 && uvw.x < 0.88 && uvw.y > 0.3 && uvw.y < 0.67) {
 
@@ -85,7 +85,6 @@ void main() {
 
             float currentHU = raw * pc.rescaleSlope + pc.rescaleIntercept;
 
-            // 2. FILTR TKANKI PŁUCNEJ:
             if (currentHU > -880.0 && currentHU < -350.0) {
                 maxLungHU = max(maxLungHU, currentHU);
                 lungStepCount++;

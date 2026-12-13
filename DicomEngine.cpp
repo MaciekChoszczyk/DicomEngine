@@ -6,9 +6,48 @@
 #include <iostream>
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 
+void DicomEngine::startAsyncVolumeLoad(const std::filesystem::path& path) {
+	if (pendingVolumeLoad.valid()) {
+		return; // jedno ladowanie w toku
+	}
+	pendingVolumeLoad = std::async(std::launch::async, [path]() {
+		return VolumeScene::prepareFromPath(path);
+		});
+}
 
-DicomEngine::DicomEngine()
+void DicomEngine::finalizeVolumeLoad(const std::optional<VolumeScene::PreparedData>& prepared) {
+	vkDeviceWaitIdle(vulkanDevice.getDevice());
+
+	activeVolume.reset();
+	if (prepared.has_value()) {
+		activeVolume = VolumeScene::fromPreparedData(vulkanDevice, cudaResources.get(), *prepared);
+	} else {
+		activeVolume = VolumeScene::createEmpty(vulkanDevice, cudaResources.get());
+	}
+
+	pushConstants.windowCenter = -600.0f;
+	pushConstants.windowWidth = 1500.0f;
+	pushConstants.rescaleSlope = activeVolume->getRescaleSlope();
+	pushConstants.rescaleIntercept = activeVolume->getRescaleIntercept();
+	pushConstants.volumeScale = activeVolume->getVolumeScale();
+	frameIndex = 0;
+
+	for (auto& pipeline : volumePipelines) {
+		if (pipeline) {
+			pipeline->updateVolumeDescriptors(activeVolume->getImageView(), activeVolume->getSampler());
+		}
+	}
+}
+
+bool DicomEngine::loadVolume(const std::filesystem::path& path) {
+	auto prepared = VolumeScene::prepareFromPath(path);
+	finalizeVolumeLoad(prepared);
+	return prepared.has_value();
+}
+
+DicomEngine::DicomEngine(const std::optional<std::filesystem::path>& initialVolumePath)
 	: vulkanWindow(2560, 1800, "DicomEngine"),
 	vulkanDevice(vulkanWindow) {
 
@@ -19,107 +58,26 @@ DicomEngine::DicomEngine()
 	vulkanSwapChain = std::make_unique<VulkanSwapChain>(vulkanDevice, vulkanWindow);
 	vulkanRenderPass = std::make_unique<VulkanRenderPass>(vulkanDevice, vulkanSwapChain->getImageFormat());
 	vulkanFramebuffers = std::make_unique<VulkanFramebuffers>(vulkanDevice, *vulkanSwapChain, *vulkanRenderPass);
-
 	vulkanRenderer = std::make_unique<VulkanRenderer>(vulkanDevice, *vulkanSwapChain, vulkanWindow);
-
 	vulkanUI = std::make_unique<VulkanUI>(vulkanDevice, *vulkanRenderPass, *vulkanSwapChain, vulkanWindow.getGLFWwindow());
 
 	camera = std::make_unique<FlyCamera>(glm::vec3(0.0f, 0.0f, 2.5f));
-
-	//
-
 	cudaResources = std::make_unique<CudaResources>();
-	DicomLoader::VolumeData volume;
-
-	//D:\Dicom\spine_mets_ct_seg\13697\59962\35784
-	// 
-	//D:/Dicom/spine_mets_ct_seg/13697/59962/35784
-	// 
-	//D:\Dicom\acrin_nsclc_fdg_pet\ACRIN-NSCLC-FDG-PET-188\79674\30498
-
-	//D:/Dicom/spine_mets_ct_seg/13697/59962/35784
-	// D:/Dicom/acrin_nsclc_fdg_pet/ACRIN-NSCLC-FDG-PET-188/79674/30498
-	// 
-	// 
-	//D:/Dicom/eay131/EAY131-2921887/78798/72154
-	//D:/Dicom/cptac_luad/C3N-02948/94020/78715
-	//D:/Dicom/varepop_apollo/AP-26JK/94774/82144
-	//D:/Dicom/anti_pd_1_lung/PD-1-Lung-00020/02707/53014
-	//D:/Dicom/cc_tumor_heterogeneity/CCTH-B08/97023/84193
-	//D:/Dicom/covid_19_ny_sbu/A729169/1900-12-31-CT CHEST PULMONARY ANGIO WITH IV CON-34628/8-CTA 0.5 CE-30001
-	//D:\Dicom\varepop_apollo\AP-26JK\94774\82144
-	// 
-	//D:/Dicom/varepop_apollo/AP-V7RJ/1976-11-20-CT THORAX WO CONT-54647/8-ST   Vol. 0.5-98091
-
-	//D:/Dicom/nsclc_radiogenomics/AMC-015/69413/68007
-
-	//NIFT
-	//"D:/Dicom/drive-download-20261128T132009Z-1-001/0c7100e48b20.nii/0c7100e48b20.nii"
-	//"D:/Dicom/drive-download-20261128T132009Z-1-001/5bdf4834dadb.nii/5bdf4834dadb.nii"
-	//"D:/Dicom/drive-download-20261128T132009Z-1-001/3201d045d775.nii/3201d045d775.nii"
-
-	//"D:/Dicom/drive-download-20261128T131926Z-1-001/6a8ffc45e8e9.nii/6a8ffc45e8e9.nii"
-	//"D:/Dicom/drive-download-20261128T131926Z-1-001/05343e7a6fa1.nii/05343e7a6fa1.nii"
-	//"D:/Dicom/drive-download-20261128T131926Z-1-001/afdd9a8e13f1.nii/afdd9a8e13f1.nii"
-
-	//if (!DicomLoader::LoadNiftiFile("D:/Dicom/drive-download-20261128T132009Z-1-001/5bdf4834dadb.nii/5bdf4834dadb.nii", volume)) {
-	//	throw std::runtime_error("Failed to load NIfTI file!");
-	//}
-
-	//D:/Dicom/soft_tissue_sarcoma/STS_019/2001-11-27-PET CT with registered MR-87913/2-CT IMAGES - ARMS - RESEARCH-13068
-	//D:/Dicom/cptac_stad/C3L-06423/2012-04-06-42581/7-Body 1.0 CE  1.0 abdomen CE-25512
-	//D:/Dicom/20261201_130031_001/CT
-
-
-	//D:/Dicom/_28.128um_UCL-ZCR-2629_heart_complete-organ_pag-0.11_0.09_jp2_
-	// D:/Dicom/_16.936um_LADAF-2024-38_eye-left_complete-organ_jp2_
-	// D:/Dicom/_38.38um_A109_lung_complete-organ_pag-0.06_0.14_jp2_
-	// D:/Dicom/_76.76um_A109_lung_complete-organ_pag-0.06_0.14_jp2_
-
-
-	//if (!DicomLoader::LoadJp2Directory("D:/Dicom/_28.128um_UCL-ZCR-2629_heart_complete-organ_pag-0.11_0.09_jp2_", volume, 0.028128)) {
-	//	throw std::runtime_error("Failed to load JP2 volume!");
-	//}
-	
-	//if (!DicomLoader::LoadFile("D:/Dicom/ImplaStation-DEMO-DICOM.dcm", volume)) {
-	//	throw std::runtime_error("Failed to load DICOM file!");
-	//}
-
-	if (!DicomLoader::LoadDirectory("D:/Dicom/covid_19_ny_sbu/A729169/1900-12-31-CT CHEST PULMONARY ANGIO WITH IV CON-34628/8-CTA 0.5 CE-30001", volume)) {
-		throw std::runtime_error("Failed to load DICOM file!");
-	}
-
-	this->volumeHistogram = volume.computeHistogram(1024);
-
-	VkDeviceSize imageSize = volume.pixelData.size();
-
-	pushConstants.windowCenter = -600.0f;
-	pushConstants.windowWidth = 1500.0f;
-	pushConstants.rescaleSlope = volume.rescaleSlope;
-	pushConstants.rescaleIntercept = volume.rescaleIntercept;
-
-	float sizeX = volume.width * static_cast<float>(volume.spacingX);
-	float sizeY = volume.height * static_cast<float>(volume.spacingY);
-	float sizeZ = volume.depth * static_cast<float>(volume.spacingZ);
-
-	float maxSize = std::max({ sizeX, sizeY, sizeZ });
-
-	sizeX = sizeX / maxSize;
-	sizeY = sizeY / maxSize;
-	sizeZ = sizeZ / maxSize;
-
-	pushConstants.volumeScale = glm::vec4(sizeX, sizeY, sizeZ, 1.0f);
-
-	std::cout << "DICOM Info:"
-		<< " Slope: " << volume.rescaleSlope
-		<< " Intercept: " << volume.rescaleIntercept << "\n";
-
-
-	volumeTexture = std::make_unique<VolumeTexture3D>(vulkanDevice, volume, cudaResources.get());
-
-	//
 
 	transferFunction = std::make_unique<TransferFunction>(vulkanDevice, cudaResources.get());
+
+	if (initialVolumePath.has_value() && !initialVolumePath->empty()) {
+		if (!loadVolume(*initialVolumePath)) {
+			throw std::runtime_error("Failed to load initial volume: " + initialVolumePath->string());
+		}
+	} else {
+		activeVolume = VolumeScene::createEmpty(vulkanDevice, cudaResources.get());
+		pushConstants.windowCenter = -600.0f;
+		pushConstants.windowWidth = 1500.0f;
+		pushConstants.rescaleSlope = activeVolume->getRescaleSlope();
+		pushConstants.rescaleIntercept = activeVolume->getRescaleIntercept();
+		pushConstants.volumeScale = activeVolume->getVolumeScale();
+	}
 
 	initVulkanPipelines();
 	initCudaInterop();
@@ -127,13 +85,18 @@ DicomEngine::DicomEngine()
 }
 
 DicomEngine::~DicomEngine() noexcept {
+
+	if (pendingVolumeLoad.valid()) {
+		pendingVolumeLoad.wait();
+	}
+
 	vkDeviceWaitIdle(vulkanDevice.getDevice());
 
 	cudaResources.reset();
 	cudaOutputImage.reset();
 
 	transferFunction.reset();
-	volumeTexture.reset();
+	activeVolume.reset();
 }
 
 void DicomEngine::run() {
@@ -150,6 +113,11 @@ void DicomEngine::run() {
 			if (frame.resetAccumulation) {
 				frameIndex = 0;
 			}
+		}
+
+		if (pendingVolumeLoad.valid() &&
+			pendingVolumeLoad.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+			finalizeVolumeLoad(pendingVolumeLoad.get());
 		}
 
 		auto commandBuffer = vulkanRenderer->beginFrame();
@@ -224,11 +192,16 @@ void DicomEngine::run() {
 				state.sampleCount = frameIndex;
 				state.currentFPS = ImGui::GetIO().Framerate;
 				state.pushConstants = this->pushConstants;
-				state.huHistogram = this->volumeHistogram;
+				state.huHistogram = activeVolume->getHistogram();
+				state.isLoadingVolume = pendingVolumeLoad.valid();
 
 				vulkanUI->beginFrame();
 				vulkanUI->renderUI(state, transferFunction->getPoints());
 				vulkanUI->endFrame(commandBuffer);
+
+				if (state.requestedVolumePath.has_value()) {
+					startAsyncVolumeLoad(*state.requestedVolumePath);
+				}
 
 				if (state.windowingChanged) {
 					this->pushConstants = state.pushConstants;
@@ -260,18 +233,18 @@ void DicomEngine::initVulkanPipelines() {
 	volumePipelines.resize(static_cast<size_t>(RenderMode::Count));
 
 	volumePipelines[static_cast<size_t>(RenderMode::Mip)] = std::make_unique<MipPipeline>(
-		vulkanDevice, volumeTexture->getImageView(), volumeTexture->getSampler(),
-		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
+		vulkanDevice, activeVolume->getImageView(), activeVolume->getSampler(),
+		width, height
 	);
 
 	volumePipelines[static_cast<size_t>(RenderMode::Dvr)] = std::make_unique<DvrPipeline>(
-		vulkanDevice, volumeTexture->getImageView(), volumeTexture->getSampler(), transferFunction->getImageView(), transferFunction->getSampler(),
-		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
+		vulkanDevice, activeVolume->getImageView(), activeVolume->getSampler(), transferFunction->getImageView(), transferFunction->getSampler(),
+		width, height
 	);
 
 	volumePipelines[static_cast<size_t>(RenderMode::PathTrace)] = std::make_unique<PathTraceRawPipeline>(
-		vulkanDevice, volumeTexture->getImageView(), volumeTexture->getSampler(), transferFunction->getImageView(), transferFunction->getSampler(),
-		vulkanSwapChain->getExtent().width, vulkanSwapChain->getExtent().height
+		vulkanDevice, activeVolume->getImageView(), activeVolume->getSampler(), transferFunction->getImageView(), transferFunction->getSampler(),
+		width, height
 	);
 
 }

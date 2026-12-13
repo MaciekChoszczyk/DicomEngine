@@ -123,6 +123,12 @@ void DvrPipeline::recordCompute(VkCommandBuffer commandBuffer, const WindowingPu
 
 }
 
+void DvrPipeline::updateVolumeDescriptors(VkImageView volumeView, VkSampler volumeSampler) {
+	dicomImageView = volumeView;
+	dicomSampler = volumeSampler;
+	updateDescriptorSet();
+}
+
 void DvrPipeline::onResize(uint32_t newWidth, uint32_t newHeight) {
 	width = newWidth;
 	height = newHeight;

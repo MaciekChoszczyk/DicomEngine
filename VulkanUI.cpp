@@ -1,4 +1,5 @@
 #include "VulkanUI.h"
+#include <FileDialog.h>
 
 #include <nlohmann/json.hpp>
 
@@ -99,6 +100,25 @@ void VulkanUI::renderUI(UIState& state, std::vector<TFControlPoint>& tfPoints) {
 
 void VulkanUI::renderDicomControls(UIState& state) {
 	ImGui::Begin("DICOM Volumetric Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+
+	ImGui::BeginDisabled(state.isLoadingVolume);
+	if (ImGui::Button("Open Folder (DICOM / JP2)")) {
+		if (auto selected = FileDialog::openFolder()) {
+			state.requestedVolumePath = *selected;
+		}
+	}
+	ImGui::SameLine();
+	if (ImGui::Button("Open File (.dcm / .nii)")) {
+		if (auto selected = FileDialog::openFile()) {
+			state.requestedVolumePath = *selected;
+		}
+	}
+	ImGui::EndDisabled();
+
+	if (state.isLoadingVolume) {
+		ImGui::SameLine();
+		ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Loading volume...");
+	}
 
 	ImGui::Text("performance: %.1f FPS (%.2f ms)", ImGui::GetIO().Framerate, 1000.0f / ImGui::GetIO().Framerate);
 	ImGui::Text("samples: %u", state.sampleCount);

@@ -138,6 +138,12 @@ void PathTraceRawPipeline::recordCompute(VkCommandBuffer commandBuffer, const Wi
 	);
 }
 
+void PathTraceRawPipeline::updateVolumeDescriptors(VkImageView volumeView, VkSampler volumeSampler) {
+	dicomImageView = volumeView;
+	dicomSampler = volumeSampler;
+	updateDescriptorSet();
+}
+
 void PathTraceRawPipeline::onResize(uint32_t newWidth, uint32_t newHeight) {
 	width = newWidth;
 	height = newHeight;

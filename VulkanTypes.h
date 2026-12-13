@@ -3,7 +3,8 @@
 #include <glm/glm.hpp>
 #include <cstdint>
 #include <vector>
-
+#include <optional>
+#include <filesystem>
 
 enum class RenderMode {
     Mip = 0,
@@ -55,4 +56,6 @@ struct UIState {
     std::vector<float> huHistogram;
     float histMinHU = -1024.0f;
     float histMaxHU = 3072.0f;
+    std::optional<std::filesystem::path> requestedVolumePath = std::nullopt;
+    bool isLoadingVolume = false;
 };

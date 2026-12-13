@@ -20,6 +20,8 @@ public:
     DvrPipeline& operator=(const DvrPipeline&) = delete;
 
     void recordCompute(VkCommandBuffer commandBuffer, const WindowingPushConstant& pushConstant) override;
+    void updateVolumeDescriptors(VkImageView volumeView, VkSampler volumeSampler) override;
+
     VkImage getOutputImage() const { return vulkanOutputImage->getImage(); }
     void onResize(uint32_t width, uint32_t height) override;
 

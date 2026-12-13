@@ -471,3 +471,64 @@ bool DicomLoader::LoadNiftiFile(const std::string& filePath, VolumeData& outVolu
         << " | datatype=" << hdr.datatype << '\n';
     return true;
 }
+
+bool DicomLoader::LoadAuto(const std::filesystem::path& path, VolumeData& outVolume, double defaultJp2Spacing) {
+    namespace fs = std::filesystem;
+
+    std::error_code ec;
+    if (!fs::exists(path, ec)) {
+        std::cerr << "DicomLoader: Path does not exist: " << path << '\n';
+        return false;
+    }
+
+    outVolume = VolumeData{};
+    const std::string pathStr = path.string();
+
+    auto toLower = [](std::string s) {
+        std::transform(s.begin(), s.end(), s.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return s;
+        };
+
+    if (fs::is_directory(path, ec)) {
+        bool hasJp2 = false;
+        bool hasDcm = false;
+
+        for (const auto& entry : fs::directory_iterator(path, ec)) {
+            if (!entry.is_regular_file(ec)) continue;
+            const std::string ext = toLower(entry.path().extension().string());
+            if (ext == ".jp2") {
+                hasJp2 = true;
+                break;
+            }
+            if (ext == ".dcm") {
+                hasDcm = true;
+            }
+        }
+
+        if (hasJp2) {
+            return LoadJp2Directory(pathStr, outVolume, defaultJp2Spacing);
+        }
+        if (hasDcm) {
+            return LoadDirectory(pathStr, outVolume);
+        }
+
+        std::cerr << "DicomLoader: No supported (.dcm / .jp2) files found in directory: " << path << '\n';
+        return false;
+    }
+
+    if (fs::is_regular_file(path, ec)) {
+        const std::string ext = toLower(path.extension().string());
+        if (ext == ".nii") {
+            return LoadNiftiFile(pathStr, outVolume);
+        }
+        if (ext == ".gz" && toLower(path.stem().extension().string()) == ".nii") {
+            std::cerr << "DicomLoader: Compressed .nii.gz is not supported yet, unpack to .nii first: " << path << '\n';
+            return false;
+        }
+        return LoadFile(pathStr, outVolume);
+    }
+
+    std::cerr << "DicomLoader: Unsupported path type: " << path << '\n';
+    return false;
+}

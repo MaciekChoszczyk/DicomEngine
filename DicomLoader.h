@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <filesystem>
 
 
 class DicomLoader {
@@ -32,4 +33,5 @@ public:
 	static bool LoadDirectory(const std::string& directoryPath, VolumeData& outVolume);
 	static bool LoadJp2Directory(const std::string& directoryPath, VolumeData& outVolume, double voxelSpacingMm = 0.016936);
 	static bool LoadNiftiFile(const std::string& filePath, VolumeData& outVolume);
+	static bool LoadAuto(const std::filesystem::path& path, VolumeData& outVolume, double defaultJp2Spacing = 0.016936);
 };

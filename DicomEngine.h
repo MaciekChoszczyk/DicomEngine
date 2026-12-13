@@ -12,8 +12,8 @@
 #include "InputManager.h"
 #include "InputHandler.h"
 #include "Camera.h"
-#include "VolumeTexture3D.h"
 #include "TransferFunction.h"
+#include "VolumeScene.h"
 
 #include "vulkanPipelines/MipPipeline.h"
 #include "vulkanPipelines/DvrPipeline.h"
@@ -27,16 +27,19 @@
 
 #include <memory>
 #include <vector>
+#include <optional>
+#include <future>
 
 class DicomEngine {
 public:
-	DicomEngine();
+	explicit DicomEngine(const std::optional<std::filesystem::path>& initialVolumePath = std::nullopt);
 	~DicomEngine() noexcept;
 
 	DicomEngine(const DicomEngine&) = delete;
 	DicomEngine& operator=(const DicomEngine&) = delete;
 
 	void run();
+	bool loadVolume(const std::filesystem::path& path);
 
 private:
 
@@ -47,7 +50,7 @@ private:
 	std::unique_ptr<VulkanFramebuffers> vulkanFramebuffers;
 	std::unique_ptr<VulkanRenderer> vulkanRenderer;
 
-	std::unique_ptr<VolumeTexture3D> volumeTexture;
+	std::unique_ptr<VolumeScene> activeVolume;
 
 	WindowingPushConstant pushConstants{};
 
@@ -71,9 +74,11 @@ private:
 	std::vector<std::unique_ptr<IVolumePipeline>> volumePipelines;
 	RenderMode currentRenderMode = RenderMode::Dvr;
 
-	std::vector<float> volumeHistogram;
-
 	void initVulkanPipelines();
 	void initCudaInterop();
 
+	std::future<std::optional<VolumeScene::PreparedData>> pendingVolumeLoad;
+
+	void startAsyncVolumeLoad(const std::filesystem::path& path);
+	void finalizeVolumeLoad(const std::optional<VolumeScene::PreparedData>& prepared);
 };

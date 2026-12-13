@@ -23,6 +23,7 @@ public:
 	virtual ~IVolumePipeline() = default;
 
 	virtual void recordCompute(VkCommandBuffer commandBuffer, const WindowingPushConstant& pushConstant) = 0;
+	virtual void updateVolumeDescriptors(VkImageView volumeView, VkSampler volumeSampler) = 0;
 
 	virtual VkImage getOutputImage() const = 0;
 

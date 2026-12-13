@@ -122,6 +122,12 @@ void MipPipeline::recordCompute(VkCommandBuffer commandBuffer, const WindowingPu
 
 }
 
+void MipPipeline::updateVolumeDescriptors(VkImageView volumeView, VkSampler volumeSampler) {
+	dicomImageView = volumeView;
+	dicomSampler = volumeSampler;
+	updateDescriptorSet();
+}
+
 void MipPipeline::onResize(uint32_t newWidth, uint32_t newHeight) {
 	width = newWidth;
 	height = newHeight;

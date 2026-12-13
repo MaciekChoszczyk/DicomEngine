@@ -106,6 +106,10 @@ add_executable(DicomEngine
     "cudaPipelines/CudaPathTracingPipeline.cu"
     "InputHandler.h"
     "InputHandler.cpp"
+    "FileDialog.h"
+    "FileDialog.cpp"
+    "VolumeScene.h"
+    "VolumeScene.cpp"
 )
 
 add_custom_command(TARGET DicomEngine POST_BUILD

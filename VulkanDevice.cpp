@@ -26,7 +26,7 @@ const std::vector<const char*> deviceExtensions = {
 	VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME
 };
 
-VulkanDevice::VulkanDevice(VulkanWindow& window) {
+VulkanDevice::VulkanDevice(VulkanWindow& window, OpenXRContext* xrContext) : xrContext(xrContext) {
 	createInstance();
 	setupDebugMessenger();
 	createSurface(window);
@@ -107,10 +107,15 @@ void VulkanDevice::createInstance() {
 	createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
 	createInfo.ppEnabledExtensionNames = extensions.data();
 	
-	if (vkCreateInstance(&createInfo, nullptr, &instance) != VK_SUCCESS) {
-		throw std::runtime_error("Failed to create Vulkan instance");
+	if (xrContext && xrContext->IsActive()) {
+		if (!xrContext->CreateVulkanInstance(&createInfo, &instance)) {
+			throw std::runtime_error("Failed to create Vulkan instance via OpenXR");
+		}
+	} else {
+		if (vkCreateInstance(&createInfo, nullptr, &instance) != VK_SUCCESS) {
+			throw std::runtime_error("Failed to create Vulkan instance");
+		}
 	}
-
 }
 
 
@@ -228,6 +233,20 @@ bool VulkanDevice::isPhysicalDeviceSuitable(VkPhysicalDevice physicalDevice) con
 }
 
 void VulkanDevice::pickPhysicalDevice() {
+
+	if (xrContext && xrContext->IsActive()) {
+		if (!xrContext->GetVulkanPhysicalDevice(instance, &physicalDevice)) {
+			throw std::runtime_error("Failed to get Vulkan physical device from OpenXR");
+		}
+		if (!findQueueFamilies(physicalDevice).isComplete()) {
+			throw std::runtime_error("OpenXR physical device lacks required queue families");
+		}
+		VkPhysicalDeviceProperties props{};
+		vkGetPhysicalDeviceProperties(physicalDevice, &props);
+		std::cout << "[Vulkan] Selected GPU: " << props.deviceName << "\n";
+		return;
+	}
+
 	uint32_t physicalDeviceCount = 0;
 	if (vkEnumeratePhysicalDevices(instance, &physicalDeviceCount, nullptr) != VK_SUCCESS) {
 		throw std::runtime_error("Failed to enumerate physical devices");
@@ -288,10 +307,15 @@ void VulkanDevice::createLogicalDevice() {
 	createInfo.ppEnabledExtensionNames = deviceExtensions.data();
 	createInfo.pEnabledFeatures = &deviceFeatures;
 
-	if (vkCreateDevice(physicalDevice, &createInfo, nullptr, &device) != VK_SUCCESS) {
-		throw std::runtime_error("failed to create device");
+	if (xrContext && xrContext->IsActive()) {
+		if (!xrContext->CreateVulkanDevice(physicalDevice, &createInfo, &device)) {
+			throw std::runtime_error("Failed to create Vulkan device via OpenXR");
+		}
+	} else {
+		if (vkCreateDevice(physicalDevice, &createInfo, nullptr, &device) != VK_SUCCESS) {
+			throw std::runtime_error("failed to create device");
+		}
 	}
-
 	vkGetDeviceQueue(device, indices.graphicsFamily.value(), 0, &graphicsQueue);
 	vkGetDeviceQueue(device, indices.presentFamily.value(), 0, &presentQueue);
 

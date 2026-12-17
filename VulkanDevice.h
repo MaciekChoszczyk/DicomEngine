@@ -1,6 +1,7 @@
 #pragma once
 
 #include <VulkanWindow.h>
+#include "openxr/OpenXRContext.h"
 
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
@@ -25,7 +26,7 @@ struct QueueFamilyIndices {
 
 class VulkanDevice {
 public:
-	VulkanDevice(VulkanWindow& window);
+	VulkanDevice(VulkanWindow& window, OpenXRContext* xrContext = nullptr);
 	~VulkanDevice() noexcept;
 
 	VulkanDevice(const VulkanDevice&) = delete;
@@ -55,6 +56,7 @@ private:
 	VmaAllocator allocator{ VK_NULL_HANDLE };
 	VkCommandPool commandPool = VK_NULL_HANDLE;
 
+	OpenXRContext* xrContext = nullptr;
 
 	void createInstance();
 	void setupDebugMessenger();

@@ -14,11 +14,16 @@ void OpenXRContext::Shutdown() {
         instance = XR_NULL_HANDLE;
     }
     systemId = XR_NULL_SYSTEM_ID;
+    pfnGetVulkanGraphicsRequirements2KHR = nullptr;
+    pfnCreateVulkanInstanceKHR = nullptr;
+    pfnGetVulkanGraphicsDevice2KHR = nullptr;
+    pfnCreateVulkanDeviceKHR = nullptr;
 }
 
 bool OpenXRContext::Initialize(const std::string& appName) {
     if (!CreateInstance(appName)) return false;
-	if (!InitializeSystem()) return false;
+    if (!InitializeSystem()) return false;
+    if (!LoadVulkanFunctions()) return false;
     return true;
 }
 
@@ -76,5 +81,112 @@ bool OpenXRContext::CreateInstance(const std::string& appName) {
 }
 
 bool OpenXRContext::InitializeSystem() {
-	return true;
+    XrSystemGetInfo systemInfo{ XR_TYPE_SYSTEM_GET_INFO };
+    systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+
+    XrResult res = xrGetSystem(instance, &systemInfo, &systemId);
+    if (XR_FAILED(res)) {
+        std::cerr << "[OpenXR] xrGetSystem failed! Code: " << res << "\n";
+        if (res == XR_ERROR_FORM_FACTOR_UNAVAILABLE) {
+            std::cerr << "[OpenXR] No HMD detected (connect a headset or enable the null driver in SteamVR).\n";
+        }
+        return false;
+    }
+
+    XrSystemProperties systemProps{ XR_TYPE_SYSTEM_PROPERTIES };
+    res = xrGetSystemProperties(instance, systemId, &systemProps);
+    if (XR_FAILED(res)) {
+        std::cerr << "[OpenXR] xrGetSystemProperties failed! Code: " << res << "\n";
+        return false;
+    }
+
+    std::cout << "[OpenXR] System: " << systemProps.systemName << "\n"
+        << "  Max resolution: " << systemProps.graphicsProperties.maxSwapchainImageWidth
+        << "x" << systemProps.graphicsProperties.maxSwapchainImageHeight << "\n"
+        << "  Position tracking: " << (systemProps.trackingProperties.positionTracking ? "yes" : "no") << "\n"
+        << "  Orientation tracking: " << (systemProps.trackingProperties.orientationTracking ? "yes" : "no") << "\n";
+
+    return true;
+}
+
+bool OpenXRContext::LoadVulkanFunctions() {
+    auto loadFn = [&](const char* name, PFN_xrVoidFunction* fn) {
+        XrResult res = xrGetInstanceProcAddr(instance, name, fn);
+        if (XR_FAILED(res) || *fn == nullptr) {
+            std::cerr << "[OpenXR] Failed to load function: " << name << " (code: " << res << ")\n";
+            return false;
+        }
+        return true;
+        };
+
+    if (!loadFn("xrGetVulkanGraphicsRequirements2KHR", reinterpret_cast<PFN_xrVoidFunction*>(&pfnGetVulkanGraphicsRequirements2KHR)) ||
+        !loadFn("xrCreateVulkanInstanceKHR", reinterpret_cast<PFN_xrVoidFunction*>(&pfnCreateVulkanInstanceKHR)) ||
+        !loadFn("xrGetVulkanGraphicsDevice2KHR", reinterpret_cast<PFN_xrVoidFunction*>(&pfnGetVulkanGraphicsDevice2KHR)) ||
+        !loadFn("xrCreateVulkanDeviceKHR", reinterpret_cast<PFN_xrVoidFunction*>(&pfnCreateVulkanDeviceKHR))) {
+        return false;
+    }
+
+    // Required by the OpenXR spec before creating a Vulkan session
+    XrGraphicsRequirementsVulkan2KHR requirements{ XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN2_KHR };
+    XrResult res = pfnGetVulkanGraphicsRequirements2KHR(instance, systemId, &requirements);
+    if (XR_FAILED(res)) {
+        std::cerr << "[OpenXR] xrGetVulkanGraphicsRequirements2KHR failed! Code: " << res << "\n";
+        return false;
+    }
+
+    std::cout << "[OpenXR] Vulkan API supported: "
+        << XR_VERSION_MAJOR(requirements.minApiVersionSupported) << "."
+        << XR_VERSION_MINOR(requirements.minApiVersionSupported) << " - "
+        << XR_VERSION_MAJOR(requirements.maxApiVersionSupported) << "."
+        << XR_VERSION_MINOR(requirements.maxApiVersionSupported) << "\n";
+
+    return true;
+}
+
+bool OpenXRContext::CreateVulkanInstance(const VkInstanceCreateInfo* createInfo, VkInstance* outInstance) {
+    XrVulkanInstanceCreateInfoKHR xrCreateInfo{ XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR };
+    xrCreateInfo.systemId = systemId;
+    xrCreateInfo.createFlags = 0;
+    xrCreateInfo.pfnGetInstanceProcAddr = &vkGetInstanceProcAddr;
+    xrCreateInfo.vulkanCreateInfo = createInfo;
+    xrCreateInfo.vulkanAllocator = nullptr;
+
+    VkResult vkResult = VK_SUCCESS;
+    XrResult res = pfnCreateVulkanInstanceKHR(instance, &xrCreateInfo, outInstance, &vkResult);
+    if (XR_FAILED(res) || vkResult != VK_SUCCESS) {
+        std::cerr << "[OpenXR] xrCreateVulkanInstanceKHR failed! XrResult: " << res << ", VkResult: " << vkResult << "\n";
+        return false;
+    }
+    return true;
+}
+
+bool OpenXRContext::GetVulkanPhysicalDevice(VkInstance vkInstance, VkPhysicalDevice* outPhysicalDevice) {
+    XrVulkanGraphicsDeviceGetInfoKHR deviceGetInfo{ XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR };
+    deviceGetInfo.systemId = systemId;
+    deviceGetInfo.vulkanInstance = vkInstance;
+
+    XrResult res = pfnGetVulkanGraphicsDevice2KHR(instance, &deviceGetInfo, outPhysicalDevice);
+    if (XR_FAILED(res)) {
+        std::cerr << "[OpenXR] xrGetVulkanGraphicsDevice2KHR failed! Code: " << res << "\n";
+        return false;
+    }
+    return true;
+}
+
+bool OpenXRContext::CreateVulkanDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo* createInfo, VkDevice* outDevice) {
+    XrVulkanDeviceCreateInfoKHR xrDeviceInfo{ XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR };
+    xrDeviceInfo.systemId = systemId;
+    xrDeviceInfo.createFlags = 0;
+    xrDeviceInfo.pfnGetInstanceProcAddr = &vkGetInstanceProcAddr;
+    xrDeviceInfo.vulkanPhysicalDevice = physicalDevice;
+    xrDeviceInfo.vulkanCreateInfo = createInfo;
+    xrDeviceInfo.vulkanAllocator = nullptr;
+
+    VkResult vkResult = VK_SUCCESS;
+    XrResult res = pfnCreateVulkanDeviceKHR(instance, &xrDeviceInfo, outDevice, &vkResult);
+    if (XR_FAILED(res) || vkResult != VK_SUCCESS) {
+        std::cerr << "[OpenXR] xrCreateVulkanDeviceKHR failed! XrResult: " << res << ", VkResult: " << vkResult << "\n";
+        return false;
+    }
+    return true;
 }

@@ -40,7 +40,10 @@ void VolumeTexture3D::createImage(const DicomLoader::VolumeData& volume) {
 		VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
 		VMA_MEMORY_USAGE_GPU_ONLY,
 		VK_IMAGE_ASPECT_COLOR_BIT,
-		volume.depth
+		volume.depth,
+		false,
+		0,
+		true
 	);
 
 	volumeImage->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);

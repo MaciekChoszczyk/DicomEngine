@@ -20,7 +20,7 @@ class VulkanImage {
 public:
 	VulkanImage(VulkanDevice& device, uint32_t width, uint32_t height, VkFormat format, VkImageTiling tiling,
 		VkImageUsageFlags usage, VmaMemoryUsage memoryUsage, VkImageAspectFlags aspectFlags = VK_IMAGE_ASPECT_COLOR_BIT, uint32_t depth = 1,
-		bool isExportable = false, VmaAllocationCreateFlags vmaFlags = 0);
+		bool isExportable = false, VmaAllocationCreateFlags vmaFlags = 0, bool is3D = false);
 	~VulkanImage() noexcept;
 
 	VulkanImage(const VulkanImage&) = delete;
@@ -56,5 +56,5 @@ private:
 	HANDLE m_win32Handle = nullptr;
 	VkDeviceMemory m_exportableDeviceMemory = VK_NULL_HANDLE;
 
-	void createImageView(VkImageAspectFlags aspectFlags);
+	void createImageView(VkImageAspectFlags aspectFlags, bool is3D = false);
 };

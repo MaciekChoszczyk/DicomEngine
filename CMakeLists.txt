@@ -22,6 +22,7 @@ find_package(VulkanMemoryAllocator CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(CUDAToolkit REQUIRED)
+find_package(OpenXR CONFIG REQUIRED)
 
 find_program(GLSLC glslc HINTS ENV VULKAN_SDK PATH_SUFFIXES Bin bin REQUIRED)
 
@@ -110,6 +111,8 @@ add_executable(DicomEngine
     "FileDialog.cpp"
     "VolumeScene.h"
     "VolumeScene.cpp"
+    "openxr/OpenXRContext.h"
+    "openxr/OpenXRContext.cpp"
 )
 
 add_custom_command(TARGET DicomEngine POST_BUILD
@@ -122,6 +125,12 @@ add_custom_command(TARGET DicomEngine POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/presets"
         "$<TARGET_FILE_DIR:DicomEngine>/presets"
+)
+
+add_custom_command(TARGET DicomEngine POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/openxr/layers"
+        "$<TARGET_FILE_DIR:DicomEngine>/xr_layers"
 )
 
 target_include_directories(DicomEngine PRIVATE 
@@ -142,4 +151,5 @@ target_link_libraries(DicomEngine PUBLIC
     nlohmann_json::nlohmann_json
     CUDA::cudart
     CUDA::cuda_driver
+    OpenXR::openxr_loader
 )

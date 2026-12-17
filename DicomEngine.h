@@ -3,6 +3,7 @@
 #include "VulkanTypes.h"
 #include "VulkanUI.h"
 #include "VulkanWindow.h"
+#include "openxr/OpenXRContext.h"
 #include "VulkanDevice.h"
 #include "VulkanSwapChain.h"
 #include "VulkanRenderPass.h"
@@ -42,7 +43,7 @@ public:
 	bool loadVolume(const std::filesystem::path& path);
 
 private:
-
+	OpenXRContext xrContext;
 	VulkanWindow vulkanWindow;
 	VulkanDevice vulkanDevice;
 	std::unique_ptr<VulkanSwapChain> vulkanSwapChain;

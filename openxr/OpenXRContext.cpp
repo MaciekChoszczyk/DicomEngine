@@ -9,11 +9,30 @@ OpenXRContext::~OpenXRContext() {
 }
 
 void OpenXRContext::Shutdown() {
+
+    for (auto& sc : swapchains) {
+        if (sc.handle != XR_NULL_HANDLE) {
+            xrDestroySwapchain(sc.handle);
+        }
+    }
+    swapchains.clear();
+    viewConfigs.clear();
+
+    if (referenceSpace != XR_NULL_HANDLE) {
+        xrDestroySpace(referenceSpace);
+        referenceSpace = XR_NULL_HANDLE;
+    }
+    if (session != XR_NULL_HANDLE) {
+        xrDestroySession(session);
+        session = XR_NULL_HANDLE;
+    }
     if (instance != XR_NULL_HANDLE) {
         xrDestroyInstance(instance);
         instance = XR_NULL_HANDLE;
     }
     systemId = XR_NULL_SYSTEM_ID;
+    sessionState = XR_SESSION_STATE_UNKNOWN;
+    sessionRunning = false;
     pfnGetVulkanGraphicsRequirements2KHR = nullptr;
     pfnCreateVulkanInstanceKHR = nullptr;
     pfnGetVulkanGraphicsDevice2KHR = nullptr;
@@ -189,4 +208,252 @@ bool OpenXRContext::CreateVulkanDevice(VkPhysicalDevice physicalDevice, const Vk
         return false;
     }
     return true;
+}
+
+bool OpenXRContext::CreateSession(VkInstance vkInstance, VkPhysicalDevice physicalDevice, VkDevice vkDevice, uint32_t queueFamilyIndex, uint32_t queueIndex) {
+    XrGraphicsBindingVulkan2KHR graphicsBinding{ XR_TYPE_GRAPHICS_BINDING_VULKAN2_KHR };
+    graphicsBinding.instance = vkInstance;
+    graphicsBinding.physicalDevice = physicalDevice;
+    graphicsBinding.device = vkDevice;
+    graphicsBinding.queueFamilyIndex = queueFamilyIndex;
+    graphicsBinding.queueIndex = queueIndex;
+
+    XrSessionCreateInfo sessionInfo{ XR_TYPE_SESSION_CREATE_INFO };
+    sessionInfo.next = &graphicsBinding;
+    sessionInfo.systemId = systemId;
+
+    XrResult res = xrCreateSession(instance, &sessionInfo, &session);
+    if (XR_FAILED(res)) {
+        std::cerr << "[OpenXR] xrCreateSession failed! Code: " << res << "\n";
+        return false;
+    }
+
+    // Create a LOCAL reference space centered where the user starts the app
+    XrReferenceSpaceCreateInfo spaceInfo{ XR_TYPE_REFERENCE_SPACE_CREATE_INFO };
+    spaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    spaceInfo.poseInReferenceSpace.orientation = { 0.0f, 0.0f, 0.0f, 1.0f };
+    spaceInfo.poseInReferenceSpace.position = { 0.0f, 0.0f, 0.0f };
+
+    res = xrCreateReferenceSpace(session, &spaceInfo, &referenceSpace);
+    if (XR_FAILED(res)) {
+        std::cerr << "[OpenXR] xrCreateReferenceSpace failed! Code: " << res << "\n";
+        return false;
+    }
+
+    std::cout << "[OpenXR] Session and LOCAL reference space created.\n";
+    return true;
+}
+
+void OpenXRContext::PollEvents() {
+    if (instance == XR_NULL_HANDLE) return;
+
+    XrEventDataBuffer eventBuffer{ XR_TYPE_EVENT_DATA_BUFFER };
+    while (xrPollEvent(instance, &eventBuffer) == XR_SUCCESS) {
+        if (eventBuffer.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
+            auto* stateEvent = reinterpret_cast<XrEventDataSessionStateChanged*>(&eventBuffer);
+            sessionState = stateEvent->state;
+
+            if (sessionState == XR_SESSION_STATE_READY) {
+                XrSessionBeginInfo beginInfo{ XR_TYPE_SESSION_BEGIN_INFO };
+                beginInfo.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                if (XR_SUCCEEDED(xrBeginSession(session, &beginInfo))) {
+                    sessionRunning = true;
+                    std::cout << "[OpenXR] Session started (READY -> RUNNING).\n";
+                } else {
+                    std::cerr << "[OpenXR] xrBeginSession failed!\n";
+                }
+            } else if (sessionState == XR_SESSION_STATE_STOPPING) {
+                xrEndSession(session);
+                sessionRunning = false;
+                std::cout << "[OpenXR] Session stopped.\n";
+            }
+        }
+        eventBuffer = { XR_TYPE_EVENT_DATA_BUFFER };
+    }
+}
+
+bool OpenXRContext::CreateSwapchains() {
+    if (session == XR_NULL_HANDLE) return false;
+
+    // 1. Query recommended resolution for left and right eye
+    uint32_t viewCount = 0;
+    XrResult res = xrEnumerateViewConfigurationViews(
+        instance, systemId, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &viewCount, nullptr);
+    if (XR_FAILED(res) || viewCount == 0) {
+        std::cerr << "[OpenXR] xrEnumerateViewConfigurationViews failed! Code: " << res << "\n";
+        return false;
+    }
+
+    viewConfigs.assign(viewCount, { XR_TYPE_VIEW_CONFIGURATION_VIEW });
+    res = xrEnumerateViewConfigurationViews(
+        instance, systemId, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, viewCount, &viewCount, viewConfigs.data());
+    if (XR_FAILED(res)) {
+        std::cerr << "[OpenXR] Failed to get view configs! Code: " << res << "\n";
+        return false;
+    }
+
+    // 2. Pick a Vulkan format supported by the runtime
+    uint32_t formatCount = 0;
+    xrEnumerateSwapchainFormats(session, 0, &formatCount, nullptr);
+    std::vector<int64_t> supportedFormats(formatCount);
+    xrEnumerateSwapchainFormats(session, formatCount, &formatCount, supportedFormats.data());
+
+    colorSwapchainFormat = supportedFormats.empty() ? VK_FORMAT_B8G8R8A8_UNORM : supportedFormats[0];
+    const int64_t preferredFormats[] = {
+        VK_FORMAT_B8G8R8A8_SRGB,
+        VK_FORMAT_R8G8B8A8_SRGB,
+        VK_FORMAT_B8G8R8A8_UNORM,
+        VK_FORMAT_R8G8B8A8_UNORM
+    };
+    bool foundPreferred = false;
+    for (int64_t pref : preferredFormats) {
+        for (int64_t sup : supportedFormats) {
+            if (sup == pref) {
+                colorSwapchainFormat = pref;
+                foundPreferred = true;
+                break;
+            }
+        }
+        if (foundPreferred) break;
+    }
+
+    // 3. Create one swapchain per eye
+    swapchains.resize(viewCount);
+    for (uint32_t i = 0; i < viewCount; i++) {
+        XrSwapchainCreateInfo createInfo{ XR_TYPE_SWAPCHAIN_CREATE_INFO };
+        createInfo.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+        createInfo.format = colorSwapchainFormat;
+        createInfo.sampleCount = viewConfigs[i].recommendedSwapchainSampleCount;
+        createInfo.width = viewConfigs[i].recommendedImageRectWidth;
+        createInfo.height = viewConfigs[i].recommendedImageRectHeight;
+        createInfo.faceCount = 1;
+        createInfo.arraySize = 1;
+        createInfo.mipCount = 1;
+
+        XrSwapchainInfo& sc = swapchains[i];
+        sc.width = createInfo.width;
+        sc.height = createInfo.height;
+
+        res = xrCreateSwapchain(session, &createInfo, &sc.handle);
+        if (XR_FAILED(res)) {
+            std::cerr << "[OpenXR] xrCreateSwapchain failed for eye " << i << "! Code: " << res << "\n";
+            return false;
+        }
+
+        uint32_t imageCount = 0;
+        xrEnumerateSwapchainImages(sc.handle, 0, &imageCount, nullptr);
+        sc.images.assign(imageCount, { XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR });
+        xrEnumerateSwapchainImages(
+            sc.handle,
+            imageCount,
+            &imageCount,
+            reinterpret_cast<XrSwapchainImageBaseHeader*>(sc.images.data())
+        );
+
+        std::cout << "[OpenXR] Swapchain eye " << i << ": "
+            << sc.width << "x" << sc.height
+            << " (" << imageCount << " images, VkFormat " << colorSwapchainFormat << ")\n";
+    }
+
+    return true;
+}
+
+bool OpenXRContext::BeginFrame(XrFrameData& outFrame) {
+    outFrame = {};
+    if (!sessionRunning) return false;
+
+    XrFrameWaitInfo waitInfo{ XR_TYPE_FRAME_WAIT_INFO };
+    XrFrameState frameState{ XR_TYPE_FRAME_STATE };
+    if (XR_FAILED(xrWaitFrame(session, &waitInfo, &frameState))) {
+        return false;
+    }
+
+    XrFrameBeginInfo beginInfo{ XR_TYPE_FRAME_BEGIN_INFO };
+    if (XR_FAILED(xrBeginFrame(session, &beginInfo))) {
+        return false;
+    }
+
+    outFrame.predictedDisplayTime = frameState.predictedDisplayTime;
+    outFrame.shouldRender = (frameState.shouldRender == XR_TRUE);
+
+    if (outFrame.shouldRender) {
+        uint32_t viewCount = static_cast<uint32_t>(swapchains.size());
+        outFrame.views.assign(viewCount, { XR_TYPE_VIEW });
+
+        XrViewLocateInfo locateInfo{ XR_TYPE_VIEW_LOCATE_INFO };
+        locateInfo.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+        locateInfo.displayTime = frameState.predictedDisplayTime;
+        locateInfo.space = referenceSpace;
+
+        XrViewState viewState{ XR_TYPE_VIEW_STATE };
+        xrLocateViews(session, &locateInfo, &viewState, viewCount, &viewCount, outFrame.views.data());
+    }
+
+    return true;
+}
+
+bool OpenXRContext::AcquireAndWaitSwapchainImage(uint32_t eyeIndex, uint32_t& outImageIndex) {
+    if (eyeIndex >= swapchains.size()) return false;
+
+    XrSwapchainImageAcquireInfo acquireInfo{ XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
+    if (XR_FAILED(xrAcquireSwapchainImage(swapchains[eyeIndex].handle, &acquireInfo, &outImageIndex))) {
+        return false;
+    }
+
+    XrSwapchainImageWaitInfo waitInfo{ XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
+    waitInfo.timeout = XR_INFINITE_DURATION;
+    if (XR_FAILED(xrWaitSwapchainImage(swapchains[eyeIndex].handle, &waitInfo))) {
+        return false;
+    }
+
+    return true;
+}
+
+bool OpenXRContext::ReleaseSwapchainImage(uint32_t eyeIndex) {
+    if (eyeIndex >= swapchains.size()) return false;
+
+    XrSwapchainImageReleaseInfo releaseInfo{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+    return XR_SUCCEEDED(xrReleaseSwapchainImage(swapchains[eyeIndex].handle, &releaseInfo));
+}
+
+void OpenXRContext::EndFrame(const XrFrameData& frameData) {
+    if (!sessionRunning) return;
+
+    std::vector<XrCompositionLayerProjectionView> projectionViews;
+    XrCompositionLayerProjection layer{ XR_TYPE_COMPOSITION_LAYER_PROJECTION };
+    const XrCompositionLayerBaseHeader* layers[1] = {
+        reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer)
+    };
+
+    XrFrameEndInfo endInfo{ XR_TYPE_FRAME_END_INFO };
+    endInfo.displayTime = frameData.predictedDisplayTime;
+    /// ALPHA_BLEND/ADDITIVE
+    endInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+
+    if (frameData.shouldRender && frameData.views.size() == swapchains.size()) {
+        projectionViews.resize(swapchains.size());
+        for (size_t i = 0; i < swapchains.size(); i++) {
+            projectionViews[i] = { XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW };
+            projectionViews[i].pose = frameData.views[i].pose;
+            projectionViews[i].fov = frameData.views[i].fov;
+            projectionViews[i].subImage.swapchain = swapchains[i].handle;
+            projectionViews[i].subImage.imageRect.offset = { 0, 0 };
+            projectionViews[i].subImage.imageRect.extent = {
+                static_cast<int32_t>(swapchains[i].width),
+                static_cast<int32_t>(swapchains[i].height)
+            };
+        }
+
+        layer.space = referenceSpace;
+        layer.viewCount = static_cast<uint32_t>(projectionViews.size());
+        layer.views = projectionViews.data();
+
+        endInfo.layerCount = 1;
+        endInfo.layers = layers;
+    } else {
+        endInfo.layerCount = 0;
+        endInfo.layers = nullptr;
+    }
+
+    xrEndFrame(session, &endInfo);
 }

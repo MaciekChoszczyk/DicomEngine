@@ -46,9 +46,26 @@ bool DicomEngine::loadVolume(const std::filesystem::path& path) {
 	return prepared.has_value();
 }
 
+static OpenXRContext* TryInitOpenXR(OpenXRContext& ctx) {
+	if (ctx.Initialize("DicomEngineVR")) {
+		return &ctx;
+	}
+	return nullptr;
+}
+
 DicomEngine::DicomEngine(const std::optional<std::filesystem::path>& initialVolumePath)
 	: vulkanWindow(2560, 1800, "DicomEngine"),
-	vulkanDevice(vulkanWindow) {
+	vulkanDevice(vulkanWindow, TryInitOpenXR(xrContext)) {
+
+	if (xrContext.IsActive()) {
+		if (xrContext.CreateSession(
+			vulkanDevice.getInstance(),
+			vulkanDevice.getPhysicalDevice(),
+			vulkanDevice.getDevice(),
+			vulkanDevice.getQueueFamilies().graphicsFamily.value())) {
+			xrContext.CreateSwapchains();
+		}
+	}
 
 	inputManager.init(vulkanWindow.getGLFWwindow());
 	glfwSetInputMode(vulkanWindow.getGLFWwindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
@@ -91,6 +108,10 @@ DicomEngine::~DicomEngine() noexcept {
 
 	vkDeviceWaitIdle(vulkanDevice.getDevice());
 
+	if (xrContext.IsActive()) {
+		xrContext.Shutdown(); 
+	}
+
 	cudaResources.reset();
 	cudaOutputImage.reset();
 
@@ -103,6 +124,10 @@ void DicomEngine::run() {
 
 	while (!vulkanWindow.shouldClose()) {
 		vulkanWindow.pollEvents();
+
+		if (xrContext.IsActive()) {
+			xrContext.PollEvents();
+		}
 
 		bool uiCapturesMouse = vulkanUI && ImGui::GetIO().WantCaptureMouse;
 		FrameState frame = inputHandler.update(inputManager, *camera, uiCapturesMouse);

@@ -23,7 +23,8 @@ const std::vector<const char*> validationLayers = {
 const std::vector<const char*> deviceExtensions = {
 	VK_KHR_SWAPCHAIN_EXTENSION_NAME,
 	VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,       
-	VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME
+	VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,
+	VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME
 };
 
 VulkanDevice::VulkanDevice(VulkanWindow& window, OpenXRContext* xrContext) : xrContext(xrContext) {
@@ -296,6 +297,7 @@ void VulkanDevice::createLogicalDevice() {
 	}
 
 	VkPhysicalDeviceFeatures deviceFeatures{};
+	deviceFeatures.geometryShader = VK_TRUE;
 
 	VkDeviceCreateInfo createInfo{};
 	createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;

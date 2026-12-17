@@ -1,5 +1,4 @@
 #include "DicomEngine.h"
-#include "openxr/OpenXRContext.h"
 
 #include <gdcmTrace.h>
 #include <iostream>
@@ -9,11 +8,6 @@ int main() {
 	gdcm::Trace::WarningOff();
 
 	try {
-
-		OpenXRContext xrContext;
-		if (!xrContext.Initialize()) {
-			std::cerr << "OpenXR init failed\n";
-		}
 
 		DicomEngine engine;
 		engine.run();

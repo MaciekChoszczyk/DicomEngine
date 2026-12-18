@@ -33,7 +33,7 @@
 
 class DicomEngine {
 public:
-	explicit DicomEngine(const std::optional<std::filesystem::path>& initialVolumePath = std::nullopt);
+	explicit DicomEngine(const std::optional<std::filesystem::path>& initialVolumePath = std::nullopt, bool enableVR = true);
 	~DicomEngine() noexcept;
 
 	DicomEngine(const DicomEngine&) = delete;
@@ -82,4 +82,8 @@ private:
 
 	void startAsyncVolumeLoad(const std::filesystem::path& path);
 	void finalizeVolumeLoad(const std::optional<VolumeScene::PreparedData>& prepared);
+
+	VkImage renderView(VkCommandBuffer commandBuffer, const glm::mat4& proj, const glm::mat4& view, const FrameState& frame, VkExtent2D extent);
+	void renderUI(VkCommandBuffer commandBuffer);
+	void insertViewBarrier(VkCommandBuffer commandBuffer);
 };

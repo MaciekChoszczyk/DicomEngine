@@ -5,3 +5,7 @@
 # add nanovdb + 8x8x8/16x16x16 sample sigma_max
 
 # drag drop file loader
+
+# XR_SWAPCHAIN_USAGE_UNORDERED_ACCESS_BIT
+
+# --vr flag when initlizing dicomEngine to dis/enable OpenXR rendering

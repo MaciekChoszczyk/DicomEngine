@@ -253,6 +253,8 @@ void OpenXRContext::PollEvents() {
             auto* stateEvent = reinterpret_cast<XrEventDataSessionStateChanged*>(&eventBuffer);
             sessionState = stateEvent->state;
 
+            std::cout << "[OpenXR] Session state -> " << sessionState << "\n";
+
             if (sessionState == XR_SESSION_STATE_READY) {
                 XrSessionBeginInfo beginInfo{ XR_TYPE_SESSION_BEGIN_INFO };
                 beginInfo.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -374,7 +376,10 @@ bool OpenXRContext::BeginFrame(XrFrameData& outFrame) {
     }
 
     outFrame.predictedDisplayTime = frameState.predictedDisplayTime;
+
     outFrame.shouldRender = (frameState.shouldRender == XR_TRUE);
+	outFrame.shouldRender = true; // temp override for debugging
+
 
     if (outFrame.shouldRender) {
         uint32_t viewCount = static_cast<uint32_t>(swapchains.size());
@@ -455,5 +460,10 @@ void OpenXRContext::EndFrame(const XrFrameData& frameData) {
         endInfo.layers = nullptr;
     }
 
-    xrEndFrame(session, &endInfo);
+    //xrEndFrame(session, &endInfo);
+
+    XrResult endRes = xrEndFrame(session, &endInfo);
+    if (XR_FAILED(endRes)) {
+        std::cerr << "[OpenXR] xrEndFrame failed! Code: " << endRes << "\n";
+    }
 }

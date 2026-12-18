@@ -1,4 +1,5 @@
 ﻿#include "DicomEngine.h"
+#include "openxr/OpenXRMath.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -6,6 +7,59 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+
+static void blitImageToXrSwapchain(
+	VkCommandBuffer commandBuffer,
+	VkImage srcImage,
+	VkExtent2D srcExtent,
+	VkImage dstImage,
+	VkExtent2D dstExtent)
+{
+	VkImageMemoryBarrier barrier{};
+	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.image = dstImage;
+	barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+	barrier.srcAccessMask = 0;
+	barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+
+	vkCmdPipelineBarrier(
+		commandBuffer,
+		VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+		VK_PIPELINE_STAGE_TRANSFER_BIT,
+		0, 0, nullptr, 0, nullptr, 1, &barrier);
+
+	VkImageBlit blit{};
+	blit.srcOffsets[0] = { 0, 0, 0 };
+	blit.srcOffsets[1] = { static_cast<int32_t>(srcExtent.width), static_cast<int32_t>(srcExtent.height), 1 };
+	blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+
+	blit.dstOffsets[0] = { 0, 0, 0 };
+	blit.dstOffsets[1] = { static_cast<int32_t>(dstExtent.width), static_cast<int32_t>(dstExtent.height), 1 };
+	blit.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+
+	vkCmdBlitImage(
+		commandBuffer,
+		srcImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		dstImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		1, &blit,
+		VK_FILTER_LINEAR);
+
+	barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+	barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+	vkCmdPipelineBarrier(
+		commandBuffer,
+		VK_PIPELINE_STAGE_TRANSFER_BIT,
+		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+		0, 0, nullptr, 0, nullptr, 1, &barrier);
+}
+
 
 void DicomEngine::startAsyncVolumeLoad(const std::filesystem::path& path) {
 	if (pendingVolumeLoad.valid()) {
@@ -26,7 +80,7 @@ void DicomEngine::finalizeVolumeLoad(const std::optional<VolumeScene::PreparedDa
 		activeVolume = VolumeScene::createEmpty(vulkanDevice, cudaResources.get());
 	}
 
-	pushConstants.windowCenter = -600.0f;
+	pushConstants.windowCenter = -1000.0f;
 	pushConstants.windowWidth = 1500.0f;
 	pushConstants.rescaleSlope = activeVolume->getRescaleSlope();
 	pushConstants.rescaleIntercept = activeVolume->getRescaleIntercept();
@@ -46,16 +100,16 @@ bool DicomEngine::loadVolume(const std::filesystem::path& path) {
 	return prepared.has_value();
 }
 
-static OpenXRContext* TryInitOpenXR(OpenXRContext& ctx) {
-	if (ctx.Initialize("DicomEngineVR")) {
+static OpenXRContext* TryInitOpenXR(OpenXRContext& ctx, bool enableVR) {
+	if (enableVR && ctx.Initialize("DicomEngineVR")) {
 		return &ctx;
 	}
 	return nullptr;
 }
 
-DicomEngine::DicomEngine(const std::optional<std::filesystem::path>& initialVolumePath)
-	: vulkanWindow(2560, 1800, "DicomEngine"),
-	vulkanDevice(vulkanWindow, TryInitOpenXR(xrContext)) {
+DicomEngine::DicomEngine(const std::optional<std::filesystem::path>& initialVolumePath, bool enableVR)
+	: vulkanWindow(2352, 1320, "DicomEngine"),
+	vulkanDevice(vulkanWindow, TryInitOpenXR(xrContext, enableVR)) {
 
 	if (xrContext.IsActive()) {
 		if (xrContext.CreateSession(
@@ -88,7 +142,7 @@ DicomEngine::DicomEngine(const std::optional<std::filesystem::path>& initialVolu
 		}
 	} else {
 		activeVolume = VolumeScene::createEmpty(vulkanDevice, cudaResources.get());
-		pushConstants.windowCenter = -600.0f;
+		pushConstants.windowCenter = -1000.0f;
 		pushConstants.windowWidth = 1500.0f;
 		pushConstants.rescaleSlope = activeVolume->getRescaleSlope();
 		pushConstants.rescaleIntercept = activeVolume->getRescaleIntercept();
@@ -124,7 +178,6 @@ void DicomEngine::run() {
 
 	while (!vulkanWindow.shouldClose()) {
 		vulkanWindow.pollEvents();
-
 		if (xrContext.IsActive()) {
 			xrContext.PollEvents();
 		}
@@ -148,10 +201,6 @@ void DicomEngine::run() {
 
 		if (commandBuffer != VK_NULL_HANDLE) {
 			VkExtent2D extent = vulkanSwapChain->getExtent();
-			float aspectRatio = static_cast<float>(extent.width) / static_cast<float>(extent.height);
-			glm::mat4 proj = glm::perspective(glm::radians(45.0f), aspectRatio, 0.002f, 100.0f);
-			proj[1][1] *= -1.0f;
-
 			glm::mat4 view = camera->getViewMatrix();
 
 			if (view != prevViewMatrix) {
@@ -159,88 +208,61 @@ void DicomEngine::run() {
 				prevViewMatrix = view;
 			}
 
-			glm::mat4 viewProj = proj * view;
-			glm::mat4 invViewProj = glm::inverse(viewProj);
+			constexpr uint32_t anyMorph = (256u | 1024u | 2048u);
+			if ((pushConstants.clipFlags & anyMorph) != 0u && (pushConstants.clipFlags & 512u) != 0u) {
+				pushConstants.morphFactor = 0.5f - 0.5f * cosf(frame.time * 1.4f);
+				frameIndex = 0;
+			}
 
-			pushConstants.invViewProj = invViewProj;
-			pushConstants.cameraPos = glm::vec4(camera->getPosition(), 1.0f);
-			pushConstants.time = frame.time;
-			pushConstants.frameIndex = frameIndex;
-			pushConstants.renderMode = frame.isCameraMoving ? 6 : 1;
-
-			
+			XrFrameData xrFrame{};
+			bool xrFrameActive = xrContext.IsSessionRunning() && xrContext.BeginFrame(xrFrame);
+			bool xrAcquiredEye[2] = { false, false };
 			VkImage sourceImageToBlit = VK_NULL_HANDLE;
 
-			if (currentRenderMode == RenderMode::CudaMip || currentRenderMode == RenderMode::CudaPathTrace) {
-				CudaFrameContext cudaCtx{};
-				cudaCtx.stream = cudaResources->getStream();
-				cudaCtx.outputSurface = cudaResources->getOutputSurface();
-				cudaCtx.width = extent.width;
-				cudaCtx.height = extent.height;
-				cudaCtx.time = frame.time;
-				cudaCtx.pc = pushConstants;
-				cudaCtx.volumeTex3D = cudaResources->getVolumeTexture();
-				cudaCtx.tfTex1d = cudaResources->getTransferFunctionTexture();
+			if (xrFrameActive && xrFrame.shouldRender && xrFrame.views.size() == 2) { // XR session active and rendering
+				const auto& swapchains = xrContext.GetSwapchains();
+				for (uint32_t eye = 0; eye < 2; eye++) {
+					glm::mat4 proj = OpenXRMath::createProjectionMatrix(xrFrame.views[eye].fov, 0.002f, 100.0f);
+					glm::mat4 eyeView = OpenXRMath::createViewMatrix(xrFrame.views[eye].pose) * view;
 
-				uint32_t anyMorph = (256u | 1024u | 2048u);
-				if ((pushConstants.clipFlags & anyMorph) != 0u && (pushConstants.clipFlags & 512u) != 0u) {
-					pushConstants.morphFactor = 0.5f - 0.5f * cosf(frame.time * 1.4f);
-					frameIndex = 0;
-					pushConstants.frameIndex = 0;
+					sourceImageToBlit = renderView(commandBuffer, proj, eyeView, frame, extent);
+
+					uint32_t xrImageIndex = 0;
+					if (xrContext.AcquireAndWaitSwapchainImage(eye, xrImageIndex)) {
+						xrAcquiredEye[eye] = true;
+						VkImage dstImage = swapchains[eye].images[xrImageIndex].image;
+						VkExtent2D dstExtent = { swapchains[eye].width, swapchains[eye].height };
+						blitImageToXrSwapchain(commandBuffer, sourceImageToBlit, extent, dstImage, dstExtent);
+					}
+
+					if (eye == 0 && currentRenderMode != RenderMode::CudaMip && currentRenderMode != RenderMode::CudaPathTrace) {
+						insertViewBarrier(commandBuffer);
+					}
 				}
+			} else { // XR session not active or not rendering, render to window
+				float aspectRatio = static_cast<float>(extent.width) / static_cast<float>(extent.height);
+				glm::mat4 proj = glm::perspective(glm::radians(45.0f), aspectRatio, 0.002f, 100.0f);
+				proj[1][1] *= -1.0f;
 
-				if (currentRenderMode == RenderMode::CudaMip) {
-					cudaMipPipeline->render(cudaCtx);
-				} else {
-					cudaPathTracingPipeline->render(cudaCtx);
-				}
-
-				cudaStreamSynchronize(cudaResources->getStream());
-				sourceImageToBlit = cudaOutputImage->getImage();
-			} else {
-				auto& activePipeline = volumePipelines[static_cast<size_t>(currentRenderMode)];
-				activePipeline->recordCompute(commandBuffer, pushConstants);
-				sourceImageToBlit = activePipeline->getOutputImage();
+				sourceImageToBlit = renderView(commandBuffer, proj, view, frame, extent);
 			}
 
-
-			
 			vulkanRenderer->blitToSwapChain(commandBuffer, sourceImageToBlit);
 			vulkanRenderer->beginSwapChainRenderPass(commandBuffer, *vulkanRenderPass, *vulkanFramebuffers);
-
 			frameIndex++;
+			renderUI(commandBuffer);
+			vulkanRenderer->endSwapChainRenderPass(commandBuffer);
+			vulkanRenderer->endFrame();
 
-			if (vulkanUI) {
-
-				UIState state{};
-				state.sampleCount = frameIndex;
-				state.currentFPS = ImGui::GetIO().Framerate;
-				state.pushConstants = this->pushConstants;
-				state.huHistogram = activeVolume->getHistogram();
-				state.isLoadingVolume = pendingVolumeLoad.valid();
-
-				vulkanUI->beginFrame();
-				vulkanUI->renderUI(state, transferFunction->getPoints());
-				vulkanUI->endFrame(commandBuffer);
-
-				if (state.requestedVolumePath.has_value()) {
-					startAsyncVolumeLoad(*state.requestedVolumePath);
+			if (xrFrameActive) {
+				for (uint32_t eye = 0; eye < 2; eye++) {
+					if (xrAcquiredEye[eye]) {
+						xrContext.ReleaseSwapchainImage(eye);
+					}
 				}
-
-				if (state.windowingChanged) {
-					this->pushConstants = state.pushConstants;
-					frameIndex = 0;
-				}
-
-				if (state.tfChanged) {
-					frameIndex = 0;
-					transferFunction->update();
-				}
+				xrContext.EndFrame(xrFrame);
 			}
 
-			vulkanRenderer->endSwapChainRenderPass(commandBuffer);
-
-			vulkanRenderer->endFrame();
 		}
 
 		inputManager.update();
@@ -298,4 +320,87 @@ void DicomEngine::initCudaInterop() {
 	cudaResources->bindOutputImage(cudaOutputImage->getWin32Handle(), cudaOutputImage->getAllocationSize(), width, height);
 	cudaMipPipeline = std::make_unique<CudaMipPipeline>();
 	cudaPathTracingPipeline = std::make_unique<CudaPathTracingPipeline>();
+}
+
+VkImage DicomEngine::renderView(
+	VkCommandBuffer commandBuffer,
+	const glm::mat4& proj,
+	const glm::mat4& view,
+	const FrameState& frame,
+	VkExtent2D extent)
+{
+	glm::mat4 invView = glm::inverse(view);
+	pushConstants.invViewProj = glm::inverse(proj * view);
+	pushConstants.cameraPos = invView[3];
+	pushConstants.time = frame.time;
+	pushConstants.frameIndex = frameIndex;
+	pushConstants.renderMode = frame.isCameraMoving ? 6 : 1;
+
+	if (currentRenderMode == RenderMode::CudaMip || currentRenderMode == RenderMode::CudaPathTrace) {
+		CudaFrameContext cudaCtx{};
+		cudaCtx.stream = cudaResources->getStream();
+		cudaCtx.outputSurface = cudaResources->getOutputSurface();
+		cudaCtx.width = extent.width;
+		cudaCtx.height = extent.height;
+		cudaCtx.time = frame.time;
+		cudaCtx.pc = pushConstants;
+		cudaCtx.volumeTex3D = cudaResources->getVolumeTexture();
+		cudaCtx.tfTex1d = cudaResources->getTransferFunctionTexture();
+
+		if (currentRenderMode == RenderMode::CudaMip) {
+			cudaMipPipeline->render(cudaCtx);
+		} else {
+			cudaPathTracingPipeline->render(cudaCtx);
+		}
+
+		cudaStreamSynchronize(cudaResources->getStream());
+		return cudaOutputImage->getImage();
+	}
+
+	auto& activePipeline = volumePipelines[static_cast<size_t>(currentRenderMode)];
+	activePipeline->recordCompute(commandBuffer, pushConstants);
+	return activePipeline->getOutputImage();
+
+
+}
+
+void DicomEngine::insertViewBarrier(VkCommandBuffer commandBuffer) {
+	VkMemoryBarrier barrier{};
+	barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+	barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	barrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+
+	vkCmdPipelineBarrier(
+		commandBuffer,
+		VK_PIPELINE_STAGE_TRANSFER_BIT,
+		VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+		0, 1, &barrier, 0, nullptr, 0, nullptr
+	);
+}
+
+void DicomEngine::renderUI(VkCommandBuffer commandBuffer) {
+	if (!vulkanUI) return;
+
+	UIState state{};
+	state.sampleCount = frameIndex;
+	state.currentFPS = ImGui::GetIO().Framerate;
+	state.pushConstants = this->pushConstants;
+	state.huHistogram = activeVolume->getHistogram();
+	state.isLoadingVolume = pendingVolumeLoad.valid();
+
+	vulkanUI->beginFrame();
+	vulkanUI->renderUI(state, transferFunction->getPoints());
+	vulkanUI->endFrame(commandBuffer);
+
+	if (state.requestedVolumePath.has_value()) {
+		startAsyncVolumeLoad(*state.requestedVolumePath);
+	}
+	if (state.windowingChanged) {
+		this->pushConstants = state.pushConstants;
+		frameIndex = 0;
+	}
+	if (state.tfChanged) {
+		frameIndex = 0;
+		transferFunction->update();
+	}
 }

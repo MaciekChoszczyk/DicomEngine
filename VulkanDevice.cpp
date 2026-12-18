@@ -236,16 +236,19 @@ bool VulkanDevice::isPhysicalDeviceSuitable(VkPhysicalDevice physicalDevice) con
 void VulkanDevice::pickPhysicalDevice() {
 
 	if (xrContext && xrContext->IsActive()) {
-		if (!xrContext->GetVulkanPhysicalDevice(instance, &physicalDevice)) {
-			throw std::runtime_error("Failed to get Vulkan physical device from OpenXR");
+		VkPhysicalDevice xrPhysicalDevice = VK_NULL_HANDLE;
+		if (xrContext->GetVulkanPhysicalDevice(instance, &xrPhysicalDevice) &&
+			findQueueFamilies(xrPhysicalDevice).isComplete()) {
+			physicalDevice = xrPhysicalDevice;
+			VkPhysicalDeviceProperties props{};
+			vkGetPhysicalDeviceProperties(physicalDevice, &props);
+			std::cout << "[Vulkan] Selected GPU: " << props.deviceName << "\n";
+			return;
 		}
-		if (!findQueueFamilies(physicalDevice).isComplete()) {
-			throw std::runtime_error("OpenXR physical device lacks required queue families");
-		}
-		VkPhysicalDeviceProperties props{};
-		vkGetPhysicalDeviceProperties(physicalDevice, &props);
-		std::cout << "[Vulkan] Selected GPU: " << props.deviceName << "\n";
-		return;
+
+		std::cerr << "[OpenXR] Failed to get a valid Vulkan physical device. Falling back to desktop mode.\n";
+		xrContext->Shutdown();
+		xrContext = nullptr;
 	}
 
 	uint32_t physicalDeviceCount = 0;

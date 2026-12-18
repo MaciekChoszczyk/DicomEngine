@@ -112,7 +112,7 @@ float computeVolumetricShadow(vec3 startUVW, vec3 lightDirWorld, float baseStepU
     float invWidth = 1.0 / max(pc.windowWidth, 1.0);
 
     for (int s = 0; s < 4; ++s) {
-        if (any(lessThan(samplePos, vec3(0.0))) || any(greaterThan(samplePos, vec3(1.0))) || samplePos.y >= 0.75) {
+        if (any(lessThan(samplePos, vec3(0.0))) || any(greaterThan(samplePos, vec3(1.0)))) {
             break;
         }
 
@@ -214,10 +214,10 @@ void main() {
         vec3 uvw = (currentPos - boxMin) / pc.volumeScale.xyz;
         uvw.y = 1.0 - uvw.y;
 
-        if (uvw.y >= 0.75) {
-            t += stepSize;
-            continue;
-        }
+        //if (uvw.y >= 0.75) {
+        //   t += stepSize;
+        //    continue;
+        //}
 
 
 

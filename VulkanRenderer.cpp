@@ -96,9 +96,16 @@ void VulkanRenderer::endFrame() {
 	presentInfo.pSwapchains = swapChains;
 	presentInfo.pImageIndices = &currentImageIndex;
 
-	if (vkQueuePresentKHR(vulkanDevice.getPresentQueue(), &presentInfo) != VK_SUCCESS) {
-		throw std::runtime_error("failed to queue submit");
+	VkResult presentResult = vkQueuePresentKHR(vulkanDevice.getPresentQueue(), &presentInfo);
+	if (presentResult == VK_ERROR_OUT_OF_DATE_KHR || presentResult == VK_SUBOPTIMAL_KHR) {
+		// okno zmieniło stan/rozmiar — na razie nie wywalaj silnika
+	} else if (presentResult != VK_SUCCESS) {
+		throw std::runtime_error("failed to queue present");
 	}
+
+	//if (vkQueuePresentKHR(vulkanDevice.getPresentQueue(), &presentInfo) != VK_SUCCESS) {
+	//	throw std::runtime_error("failed to queue present");
+	//}
 
 	isFrameStarted = false;
 	currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;

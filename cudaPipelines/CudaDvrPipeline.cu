@@ -10,17 +10,46 @@
 #include <cuda/CudaMath.cuh>
 #include <device_launch_parameters.h>
 #include <surface_indirect_functions.h>
+#include <iostream>
 
 
 namespace {
 
-	__device__ inline float hash21(uint32_t x, uint32_t y) {
-		uint32_t h = x * 374761393u + y * 668265263u;
-		h = (h ^ (h >> 13u)) * 1274126177u;
-		h = h ^ (h >> 16u);
-		return static_cast<float>(h) * (1.0f / 4294967296.0f);
-	}
+	__device__ inline bool isClippedByPlanes(float3 uvw, const WindowingPushConstant& pc) {
+		uint32_t activePlanes = pc.clipFlags & 0x07u;
+		if (activePlanes == 0u) {
+			return false;
+		}
 
+		float3 p = make_float3(
+			uvw.x * 2.0f - 1.0f,
+			(1.0f - uvw.y) * 2.0f - 1.0f,
+			uvw.z * 2.0f - 1.0f
+		);
+
+		bool keepBlockMode = (pc.clipFlags & 16u) != 0u;
+		float sdf = keepBlockMode ? -1e5f : 1e5f;
+
+		if (activePlanes & 1u) {
+			float dX = p.x - pc.clipOffsets.x;
+			sdf = keepBlockMode ? fmaxf(sdf, dX) : fminf(sdf, dX);
+		}
+		if (activePlanes & 2u) {
+			float dY = p.y - pc.clipOffsets.y;
+			sdf = keepBlockMode ? fmaxf(sdf, dY) : fminf(sdf, dY);
+		}
+		if (activePlanes & 4u) {
+			float dZ = p.z - pc.clipOffsets.z;
+			sdf = keepBlockMode ? fmaxf(sdf, dZ) : fminf(sdf, dZ);
+		}
+
+		if (pc.clipFlags & 8u) {
+			sdf = -sdf;
+		}
+
+		return sdf > 0.0f;
+	}
+	
 	__device__ inline float sampleRawHU(
 		cudaTextureObject_t volumeTex,
 		float3 uvw,
@@ -31,6 +60,54 @@ namespace {
 			raw -= 65536.0f;
 		}
 		return raw * pc.rescaleSlope + pc.rescaleIntercept;
+	}
+
+	__global__ void buildMacroGridKernel(
+		cudaTextureObject_t volumeTex,
+		float* macroGrid,
+		int3 gridDim,
+		WindowingPushConstant pc
+	) {
+		int cx = blockIdx.x * blockDim.x + threadIdx.x;
+		int cy = blockIdx.y * blockDim.y + threadIdx.y;
+		int cz = blockIdx.z * blockDim.z + threadIdx.z;
+
+		if (cx >= gridDim.x || cy >= gridDim.y || cz >= gridDim.z) return;
+
+		float3 cellSize = make_float3(
+			1.0f / static_cast<float>(gridDim.x),
+			1.0f / static_cast<float>(gridDim.y),
+			1.0f / static_cast<float>(gridDim.z)
+		);
+
+		float3 minUVW = make_float3(cx * cellSize.x, cy * cellSize.y, cz * cellSize.z);
+
+		constexpr int SAMPLES = 12;
+		float maxHU = -10000.0f;
+
+		for (int dz = 0; dz < SAMPLES; ++dz) {
+			float w = minUVW.z + (static_cast<float>(dz) + 0.5f) / SAMPLES * cellSize.z;
+			for (int dy = 0; dy < SAMPLES; ++dy) {
+				float v = minUVW.y + (static_cast<float>(dy) + 0.5f) / SAMPLES * cellSize.y;
+				for (int dx = 0; dx < SAMPLES; ++dx) {
+					float u = minUVW.x + (static_cast<float>(dx) + 0.5f) / SAMPLES * cellSize.x;
+					float hu = sampleRawHU(volumeTex, make_float3(u, v, w), pc);
+					if (hu > maxHU) {
+						maxHU = hu;
+					}
+				}
+			}
+		}
+		int idx = (cz * gridDim.y + cy) * gridDim.x + cx;
+		macroGrid[idx] = maxHU;
+	}
+
+
+	__device__ inline float hash21(uint32_t x, uint32_t y) {
+		uint32_t h = x * 374761393u + y * 668265263u;
+		h = (h ^ (h >> 13u)) * 1274126177u;
+		h = h ^ (h >> 16u);
+		return static_cast<float>(h) * (1.0f / 4294967296.0f);
 	}
 
 	__device__ inline bool intersectAABB(
@@ -61,7 +138,9 @@ namespace {
 		cudaSurfaceObject_t outputSurface,
 		uint32_t width,
 		uint32_t height,
-		WindowingPushConstant pc
+		WindowingPushConstant pc,
+		const float* macroGrid,
+		int3 gridDim
 	) {
 		uint32_t x = blockIdx.x * blockDim.x + threadIdx.x;
 		uint32_t y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -93,8 +172,8 @@ namespace {
 			return;
 		}
 
-		float stepSize = 0.002f;
-		int maxSteps = 1024;
+		float stepSize = 0.004f;
+		int maxSteps = 512;
 
 		float safeWidth = fmaxf(pc.windowWidth, 1.0f);
 		float windowMin = pc.windowCenter - 0.5f * safeWidth;
@@ -105,6 +184,26 @@ namespace {
 		float jitter = hash21(x, y);
 		float t = tEnter + jitter * stepSize;
 
+		float3 uvwDir = make_float3(
+			rayDir.x / scale.x,
+			-rayDir.y / scale.y, // minus, bo odwracamy oś Y!
+			rayDir.z / scale.z
+		);
+
+		float3 invUvwDir = make_float3(
+			(fabsf(uvwDir.x) > 1e-8f) ? (1.0f / uvwDir.x) : 1e30f,
+			(fabsf(uvwDir.y) > 1e-8f) ? (1.0f / uvwDir.y) : 1e30f,
+			(fabsf(uvwDir.z) > 1e-8f) ? (1.0f / uvwDir.z) : 1e30f
+		);
+
+		float3 cellSize = make_float3(
+			1.0f / static_cast<float>(gridDim.x),
+			1.0f / static_cast<float>(gridDim.y),
+			1.0f / static_cast<float>(gridDim.z)
+		);
+
+		const float opacityScale = stepSize * 128.0f;
+
 		for (int i = 0; i < maxSteps; ++i) {
 			if (t > tExit || accAlpha >= 0.99f) {
 				break;
@@ -114,6 +213,36 @@ namespace {
 			float3 uvw = (pos - boxMin) / scale;
 			uvw.y = 1.0f - uvw.y;
 
+			if (isClippedByPlanes(uvw, pc)) {
+				t += stepSize;
+				continue;
+			}
+
+			int cx = min(max(static_cast<int>(uvw.x * gridDim.x), 0), gridDim.x - 1);
+			int cy = min(max(static_cast<int>(uvw.y * gridDim.y), 0), gridDim.y - 1);
+			int cz = min(max(static_cast<int>(uvw.z * gridDim.z), 0), gridDim.z - 1);
+
+			int cellIdx = (cz * gridDim.y + cy) * gridDim.x + cx;
+			float cellMaxHU = macroGrid[cellIdx];
+
+			if (cellMaxHU < windowMin) {
+				float nextU = (uvwDir.x > 0.0f ? static_cast<float>(cx + 1) : static_cast<float>(cx)) * cellSize.x;
+				float nextV = (uvwDir.y > 0.0f ? static_cast<float>(cy + 1) : static_cast<float>(cy)) * cellSize.y;
+				float nextW = (uvwDir.z > 0.0f ? static_cast<float>(cz + 1) : static_cast<float>(cz)) * cellSize.z;
+
+				// Ile "t" (w przestrzeni świata) dzieli nas od każdej z trzech ścianek?
+				float dtX = (uvwDir.x != 0.0f && fabsf(uvwDir.x) > 1e-8f) ? (nextU - uvw.x) * invUvwDir.x : 1e30f;
+				float dtY = (uvwDir.y != 0.0f && fabsf(uvwDir.y) > 1e-8f) ? (nextV - uvw.y) * invUvwDir.y : 1e30f;
+				float dtZ = (uvwDir.z != 0.0f && fabsf(uvwDir.z) > 1e-8f) ? (nextW - uvw.z) * invUvwDir.z : 1e30f;
+
+				// Wybieramy NAJBLIŻSZĄ ściankę wyjścia z kostki
+				float dtExit = fminf(fminf(dtX, dtY), dtZ);
+
+				// Skok za krawędź kostki (+ mały epsilon, żeby nie utknąć w tej samej komórce)
+				t += fmaxf(dtExit, 0.0f) + 1e-4f + jitter * stepSize;
+				continue;
+			}
+
 			float hu = sampleRawHU(volumeTex, uvw, pc);
 
 			if (hu >= windowMin) {
@@ -121,7 +250,7 @@ namespace {
 				float4 tf = tex1D<float4>(tfTex, normHU);
 
 				if (tf.w > 0.001f) {
-					float alpha = 1.0f - powf(fmaxf(1.0f - tf.w, 0.0001f), stepSize * 128.0f);
+					float alpha = clampf(tf.w * opacityScale, 0.0f, 1.0f);
 					float weight = (1.0f - accAlpha) * alpha;
 
 					accColor.x += weight * tf.x;
@@ -143,9 +272,23 @@ void CudaDvrPipeline::onResize(uint32_t width, uint32_t height) {
 
 }
 
+CudaDvrPipeline::~CudaDvrPipeline() {
+	if (d_macroGrid != nullptr) {
+		cudaFree(d_macroGrid);
+		d_macroGrid = nullptr;
+	}
+}
+
 void CudaDvrPipeline::render(const CudaFrameContext& ctx) {
 	if (ctx.outputSurface == 0 || ctx.volumeTex3D == 0 || ctx.width == 0 || ctx.height == 0) {
 		return;
+	}
+
+	if (cachedVolumeTex != ctx.volumeTex3D ||
+		cachedSlope != ctx.pc.rescaleSlope ||
+		cachedIntercept != ctx.pc.rescaleIntercept ||
+		d_macroGrid == nullptr) {
+		rebuildMacroGrid(ctx);
 	}
 
 	dim3 block(16, 8);
@@ -160,7 +303,35 @@ void CudaDvrPipeline::render(const CudaFrameContext& ctx) {
 		ctx.outputSurface,
 		ctx.width,
 		ctx.height,
-		ctx.pc
+		ctx.pc,
+		d_macroGrid,
+		macroGridDim
 	);
+
 };
 
+void CudaDvrPipeline::rebuildMacroGrid(const CudaFrameContext& ctx) {
+	if (d_macroGrid == nullptr) {
+		macroGridDim = make_int3(32, 32, 32); // 32 768 kostek = ~128 KB (mieści się w L2!)
+		size_t totalCells = static_cast<size_t>(macroGridDim.x) * macroGridDim.y * macroGridDim.z;
+		cudaMalloc(&d_macroGrid, totalCells * sizeof(float));
+	}
+
+	dim3 block(4, 4, 4);
+	dim3 grid(
+		(macroGridDim.x + block.x - 1) / block.x,
+		(macroGridDim.y + block.y - 1) / block.y,
+		(macroGridDim.z + block.z - 1) / block.z
+	);
+
+	buildMacroGridKernel KERNEL_LAUNCH(grid, block, 0, ctx.stream)(
+		ctx.volumeTex3D,
+		d_macroGrid,
+		macroGridDim,
+		ctx.pc
+		);
+
+	cachedVolumeTex = ctx.volumeTex3D;
+	cachedSlope = ctx.pc.rescaleSlope;
+	cachedIntercept = ctx.pc.rescaleIntercept;
+}

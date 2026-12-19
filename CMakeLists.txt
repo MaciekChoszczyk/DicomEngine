@@ -143,6 +143,10 @@ target_include_directories(DicomEngine PRIVATE
     "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.4/include"
 )
 
+target_compile_options(DicomEngine PRIVATE
+    $<$<COMPILE_LANGUAGE:CUDA>:--use_fast_math>
+)
+
 target_link_libraries(DicomEngine PUBLIC 
     Vulkan::Vulkan 
     gdcmMSFF 

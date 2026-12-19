@@ -8,4 +8,4 @@
 
 # XR_SWAPCHAIN_USAGE_UNORDERED_ACCESS_BIT
 
-# --vr flag when initlizing dicomEngine to dis/enable OpenXR rendering
+# macroGrid change float* to 3d texture / 16 bytes instead 32

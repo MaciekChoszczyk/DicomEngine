@@ -14,6 +14,25 @@
 
 namespace {
 
+	__device__ inline float hash21(uint32_t x, uint32_t y) {
+		uint32_t h = x * 374761393u + y * 668265263u;
+		h = (h ^ (h >> 13u)) * 1274126177u;
+		h = h ^ (h >> 16u);
+		return static_cast<float>(h) * (1.0f / 4294967296.0f);
+	}
+
+	__device__ inline float sampleRawHU(
+		cudaTextureObject_t volumeTex,
+		float3 uvw,
+		const WindowingPushConstant& pc
+	) {
+		float raw = tex3D<float>(volumeTex, uvw.x, uvw.y, uvw.z) * 65535.0f;
+		if (raw > 32767.0f && pc.rescaleIntercept >= -100.0f) {
+			raw -= 65536.0f;
+		}
+		return raw * pc.rescaleSlope + pc.rescaleIntercept;
+	}
+
 	__device__ inline bool intersectAABB(
 		float3 rayOrigin,
 		float3 rayDir,
@@ -73,9 +92,50 @@ namespace {
 			surf2Dwrite(make_float4(0.0f, 0.0f, 0.0f, 1.0f), outputSurface, x * sizeof(float4), y);
 			return;
 		}
-	
-		float depthShade = 1.0f / (1.0f + tEnter * 0.5f);
-		surf2Dwrite(make_float4(depthShade, depthShade, depthShade, 1.0f), outputSurface, x * sizeof(float4), y);
+
+		float stepSize = 0.002f;
+		int maxSteps = 1024;
+
+		float safeWidth = fmaxf(pc.windowWidth, 1.0f);
+		float windowMin = pc.windowCenter - 0.5f * safeWidth;
+
+		float3 accColor = make_float3(0.0f, 0.0f, 0.0f);
+		float accAlpha = 0.0f;
+
+		float jitter = hash21(x, y);
+		float t = tEnter + jitter * stepSize;
+
+		for (int i = 0; i < maxSteps; ++i) {
+			if (t > tExit || accAlpha >= 0.99f) {
+				break;
+			}
+
+			float3 pos = rayOrigin + rayDir * t;
+			float3 uvw = (pos - boxMin) / scale;
+			uvw.y = 1.0f - uvw.y;
+
+			float hu = sampleRawHU(volumeTex, uvw, pc);
+
+			if (hu >= windowMin) {
+				float normHU = clampf((hu - windowMin) / safeWidth, 0.0f, 1.0f);
+				float4 tf = tex1D<float4>(tfTex, normHU);
+
+				if (tf.w > 0.001f) {
+					float alpha = 1.0f - powf(fmaxf(1.0f - tf.w, 0.0001f), stepSize * 128.0f);
+					float weight = (1.0f - accAlpha) * alpha;
+
+					accColor.x += weight * tf.x;
+					accColor.y += weight * tf.y;
+					accColor.z += weight * tf.z;
+					accAlpha += weight;
+				}
+			}
+
+			t += stepSize;
+		}
+
+		
+		surf2Dwrite(make_float4(accColor.x, accColor.y, accColor.z, 1.0f), outputSurface, x * sizeof(float4), y);
 	}
 } 
 

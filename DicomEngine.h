@@ -21,6 +21,7 @@
 #include "vulkanPipelines/PathTraceRawPipeline.h"
 #include "cudaPipelines/CudaMipPipeline.h"
 #include "cuda/CudaResources.h"
+#include "cudaPipelines/CudaDvrPipeline.h"
 #include "cudaPipelines/CudaPathTracingPipeline.h"
 
 #include <glm/glm.hpp>
@@ -70,7 +71,9 @@ private:
 	std::unique_ptr<CudaResources> cudaResources;
 	std::unique_ptr<CudaMipPipeline> cudaMipPipeline;
 
+	std::unique_ptr<CudaDvrPipeline> cudaDvrPipeline;
 	std::unique_ptr<CudaPathTracingPipeline> cudaPathTracingPipeline;
+
 
 	std::vector<std::unique_ptr<IVolumePipeline>> volumePipelines;
 	RenderMode currentRenderMode = RenderMode::Dvr;

@@ -319,6 +319,7 @@ void DicomEngine::initCudaInterop() {
 
 	cudaResources->bindOutputImage(cudaOutputImage->getWin32Handle(), cudaOutputImage->getAllocationSize(), width, height);
 	cudaMipPipeline = std::make_unique<CudaMipPipeline>();
+	cudaDvrPipeline = std::make_unique<CudaDvrPipeline>();
 	cudaPathTracingPipeline = std::make_unique<CudaPathTracingPipeline>();
 }
 
@@ -336,7 +337,7 @@ VkImage DicomEngine::renderView(
 	pushConstants.frameIndex = frameIndex;
 	pushConstants.renderMode = frame.isCameraMoving ? 6 : 1;
 
-	if (currentRenderMode == RenderMode::CudaMip || currentRenderMode == RenderMode::CudaPathTrace) {
+	if (currentRenderMode == RenderMode::CudaMip || currentRenderMode == RenderMode::CudaPathTrace || currentRenderMode == RenderMode::CudaDvr) {
 		CudaFrameContext cudaCtx{};
 		cudaCtx.stream = cudaResources->getStream();
 		cudaCtx.outputSurface = cudaResources->getOutputSurface();
@@ -349,8 +350,10 @@ VkImage DicomEngine::renderView(
 
 		if (currentRenderMode == RenderMode::CudaMip) {
 			cudaMipPipeline->render(cudaCtx);
-		} else {
+		} else if (currentRenderMode == RenderMode::CudaPathTrace) {
 			cudaPathTracingPipeline->render(cudaCtx);
+		} else {
+			cudaDvrPipeline->render(cudaCtx);
 		}
 
 		cudaStreamSynchronize(cudaResources->getStream());

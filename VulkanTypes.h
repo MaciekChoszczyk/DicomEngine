@@ -11,8 +11,9 @@ enum class RenderMode {
     Dvr = 1,
     PathTrace = 2,
     CudaMip = 3,
-    CudaPathTrace = 4,
-    Count = 5,
+    CudaDvr = 4,
+    CudaPathTrace = 5,
+    Count = 6,
 };
 
 struct WindowingPushConstant {

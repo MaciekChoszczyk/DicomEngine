@@ -22,6 +22,9 @@ FrameState InputHandler::update(const InputManager& input, Camera& camera, bool 
     } else if (input.isKeyPressed(GLFW_KEY_4)) {
         state.requestedRenderMode = RenderMode::CudaMip;
     } else if (input.isKeyPressed(GLFW_KEY_5)) {
+        state.requestedRenderMode = RenderMode::CudaDvr;
+        state.resetAccumulation = true;
+    } else if (input.isKeyPressed(GLFW_KEY_6)) {
         state.requestedRenderMode = RenderMode::CudaPathTrace;
         state.resetAccumulation = true;
     }

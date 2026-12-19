@@ -103,6 +103,8 @@ add_executable(DicomEngine
     "cuda/CudaTypes.h"
     "cudaPipelines/CudaMipPipeline.h"
     "cudaPipelines/CudaMipPipeline.cu"
+    "cudaPipelines/CudaDvrPipeline.h"
+    "cudaPipelines/CudaDvrPipeline.cu"
     "cudaPipelines/CudaPathTracingPipeline.h"
     "cudaPipelines/CudaPathTracingPipeline.cu"
     "InputHandler.h"

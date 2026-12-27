@@ -331,7 +331,11 @@ void CudaDvrPipeline::rebuildMacroGrid(const CudaFrameContext& ctx) {
 		ctx.pc
 		);
 
+
+	//
 	cachedVolumeTex = ctx.volumeTex3D;
 	cachedSlope = ctx.pc.rescaleSlope;
 	cachedIntercept = ctx.pc.rescaleIntercept;
+	//
+
 }

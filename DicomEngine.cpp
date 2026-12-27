@@ -131,7 +131,7 @@ DicomEngine::DicomEngine(const std::optional<std::filesystem::path>& initialVolu
 	vulkanRenderer = std::make_unique<VulkanRenderer>(vulkanDevice, *vulkanSwapChain, vulkanWindow);
 	vulkanUI = std::make_unique<VulkanUI>(vulkanDevice, *vulkanRenderPass, *vulkanSwapChain, vulkanWindow.getGLFWwindow());
 
-	camera = std::make_unique<FlyCamera>(glm::vec3(0.0f, 0.0f, 2.5f));
+	camera = std::make_unique<FlyCamera>(glm::vec3(0.0f, 0.0f, 1.0f));
 	cudaResources = std::make_unique<CudaResources>();
 
 	transferFunction = std::make_unique<TransferFunction>(vulkanDevice, cudaResources.get());
@@ -167,7 +167,9 @@ DicomEngine::~DicomEngine() noexcept {
 	}
 
 	cudaResources.reset();
-	cudaOutputImage.reset();
+
+	cudaOutputImage[0].reset();
+	cudaOutputImage[1].reset();
 
 	transferFunction.reset();
 	activeVolume.reset();
@@ -220,12 +222,13 @@ void DicomEngine::run() {
 			VkImage sourceImageToBlit = VK_NULL_HANDLE;
 
 			if (xrFrameActive && xrFrame.shouldRender && xrFrame.views.size() == 2) { // XR session active and rendering
+				frameIndex = 0;
 				const auto& swapchains = xrContext.GetSwapchains();
 				for (uint32_t eye = 0; eye < 2; eye++) {
 					glm::mat4 proj = OpenXRMath::createProjectionMatrix(xrFrame.views[eye].fov, 0.002f, 100.0f);
 					glm::mat4 eyeView = OpenXRMath::createViewMatrix(xrFrame.views[eye].pose) * view;
 
-					sourceImageToBlit = renderView(commandBuffer, proj, eyeView, frame, extent);
+					sourceImageToBlit = renderView(commandBuffer, proj, eyeView, frame, extent, eye);
 
 					uint32_t xrImageIndex = 0;
 					if (xrContext.AcquireAndWaitSwapchainImage(eye, xrImageIndex)) {
@@ -235,7 +238,10 @@ void DicomEngine::run() {
 						blitImageToXrSwapchain(commandBuffer, sourceImageToBlit, extent, dstImage, dstExtent);
 					}
 
-					if (eye == 0 && currentRenderMode != RenderMode::CudaMip && currentRenderMode != RenderMode::CudaPathTrace) {
+					if (eye == 0 &&
+						currentRenderMode != RenderMode::CudaMip &&
+						currentRenderMode != RenderMode::CudaPathTrace &&
+						currentRenderMode != RenderMode::CudaDvr) {
 						insertViewBarrier(commandBuffer);
 					}
 				}
@@ -299,25 +305,20 @@ void DicomEngine::initCudaInterop() {
 	uint32_t width = vulkanSwapChain->getExtent().width;
 	uint32_t height = vulkanSwapChain->getExtent().height;
 
-	cudaOutputImage = std::make_unique<VulkanImage>(
-		vulkanDevice,
-		width,
-		height,
-		VK_FORMAT_R32G32B32A32_SFLOAT,
-		VK_IMAGE_TILING_OPTIMAL,
-		VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-		VMA_MEMORY_USAGE_GPU_ONLY,
-		VK_IMAGE_ASPECT_COLOR_BIT,
-		1,
-		true // isExportable = true
-	);
+	for (uint32_t i = 0; i < 2; ++i) {
+		cudaOutputImage[i] = std::make_unique<VulkanImage>(
+			vulkanDevice, width, height,
+			VK_FORMAT_R32G32B32A32_SFLOAT,
+			VK_IMAGE_TILING_OPTIMAL,
+			VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+			VMA_MEMORY_USAGE_GPU_ONLY,
+			VK_IMAGE_ASPECT_COLOR_BIT, 1, true
+		);
 
-	cudaOutputImage->transitionLayout(
-		VK_IMAGE_LAYOUT_UNDEFINED,
-		VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
-	);
+		cudaOutputImage[i]->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+		cudaResources->bindOutputImage(i, cudaOutputImage[i]->getWin32Handle(), cudaOutputImage[i]->getAllocationSize(), width, height);
+	}
 
-	cudaResources->bindOutputImage(cudaOutputImage->getWin32Handle(), cudaOutputImage->getAllocationSize(), width, height);
 	cudaMipPipeline = std::make_unique<CudaMipPipeline>();
 	cudaDvrPipeline = std::make_unique<CudaDvrPipeline>();
 	cudaPathTracingPipeline = std::make_unique<CudaPathTracingPipeline>();
@@ -328,7 +329,8 @@ VkImage DicomEngine::renderView(
 	const glm::mat4& proj,
 	const glm::mat4& view,
 	const FrameState& frame,
-	VkExtent2D extent)
+	VkExtent2D extent,
+	uint32_t eyeIndex)
 {
 	glm::mat4 invView = glm::inverse(view);
 	pushConstants.invViewProj = glm::inverse(proj * view);
@@ -340,7 +342,7 @@ VkImage DicomEngine::renderView(
 	if (currentRenderMode == RenderMode::CudaMip || currentRenderMode == RenderMode::CudaPathTrace || currentRenderMode == RenderMode::CudaDvr) {
 		CudaFrameContext cudaCtx{};
 		cudaCtx.stream = cudaResources->getStream();
-		cudaCtx.outputSurface = cudaResources->getOutputSurface();
+		cudaCtx.outputSurface = cudaResources->getOutputSurface(eyeIndex);
 		cudaCtx.width = extent.width;
 		cudaCtx.height = extent.height;
 		cudaCtx.time = frame.time;
@@ -357,7 +359,7 @@ VkImage DicomEngine::renderView(
 		}
 
 		cudaStreamSynchronize(cudaResources->getStream());
-		return cudaOutputImage->getImage();
+		return cudaOutputImage[eyeIndex]->getImage();
 	}
 
 	auto& activePipeline = volumePipelines[static_cast<size_t>(currentRenderMode)];

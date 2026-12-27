@@ -31,6 +31,7 @@
 #include <vector>
 #include <optional>
 #include <future>
+#include <array>
 
 class DicomEngine {
 public:
@@ -67,7 +68,7 @@ private:
 	std::unique_ptr<TransferFunction> transferFunction;
 	std::unique_ptr<VulkanUI> vulkanUI;
 
-	std::unique_ptr<VulkanImage> cudaOutputImage;
+	std::array<std::unique_ptr<VulkanImage>, 2> cudaOutputImage;
 	std::unique_ptr<CudaResources> cudaResources;
 	std::unique_ptr<CudaMipPipeline> cudaMipPipeline;
 
@@ -86,7 +87,7 @@ private:
 	void startAsyncVolumeLoad(const std::filesystem::path& path);
 	void finalizeVolumeLoad(const std::optional<VolumeScene::PreparedData>& prepared);
 
-	VkImage renderView(VkCommandBuffer commandBuffer, const glm::mat4& proj, const glm::mat4& view, const FrameState& frame, VkExtent2D extent);
+	VkImage renderView(VkCommandBuffer commandBuffer, const glm::mat4& proj, const glm::mat4& view, const FrameState& frame, VkExtent2D extent, uint32_t eyeIndex = 0);
 	void renderUI(VkCommandBuffer commandBuffer);
 	void insertViewBarrier(VkCommandBuffer commandBuffer);
 };

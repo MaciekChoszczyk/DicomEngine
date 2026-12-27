@@ -378,7 +378,7 @@ bool OpenXRContext::BeginFrame(XrFrameData& outFrame) {
     outFrame.predictedDisplayTime = frameState.predictedDisplayTime;
 
     outFrame.shouldRender = (frameState.shouldRender == XR_TRUE);
-	outFrame.shouldRender = true; // temp override for debugging
+	//outFrame.shouldRender = true; // temp override for debugging
 
 
     if (outFrame.shouldRender) {
@@ -391,7 +391,15 @@ bool OpenXRContext::BeginFrame(XrFrameData& outFrame) {
         locateInfo.space = referenceSpace;
 
         XrViewState viewState{ XR_TYPE_VIEW_STATE };
-        xrLocateViews(session, &locateInfo, &viewState, viewCount, &viewCount, outFrame.views.data());
+        XrResult res = xrLocateViews(
+            session, &locateInfo, &viewState, viewCount, &viewCount, outFrame.views.data()
+        );
+
+        if (XR_FAILED(res) ||
+            !(viewState.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT) ||
+            !(viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT)) {
+            outFrame.shouldRender = false;
+        }
     }
 
     return true;

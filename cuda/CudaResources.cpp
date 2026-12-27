@@ -15,7 +15,8 @@ CudaResources::CudaResources() {
 }
 
 CudaResources::~CudaResources() noexcept {
-	releaseOutputImage();
+	releaseAllOutputImages();
+	releaseVolume3D();
 	releaseTransferFunction1D();
 
 	if (stream != nullptr) {
@@ -24,15 +25,18 @@ CudaResources::~CudaResources() noexcept {
 	}
 }
 
-void CudaResources::bindOutputImage(HANDLE win32Handle, VkDeviceSize allocationSize, uint32_t width, uint32_t height) {
-	releaseOutputImage();
+void CudaResources::bindOutputImage(uint32_t index, HANDLE win32Handle, VkDeviceSize allocationSize, uint32_t width, uint32_t height) {
+	if (index >= extMemOutput.size()) {
+		throw std::out_of_range("CudaResources::bindOutputImage index out of range");
+	}
+	releaseOutputImage(index);
 
 	cudaExternalMemoryHandleDesc memHandleDesc{};
 	memHandleDesc.type = cudaExternalMemoryHandleTypeOpaqueWin32;
 	memHandleDesc.handle.win32.handle = win32Handle;
 	memHandleDesc.size = allocationSize;
 
-	checkCuda(cudaImportExternalMemory(&extMemOutput, &memHandleDesc), "Failed to import Vulkan memory");
+	checkCuda(cudaImportExternalMemory(&extMemOutput[index], &memHandleDesc), "Failed to import Vulkan memory");
 
 	cudaExternalMemoryMipmappedArrayDesc mipDesc{};
 	mipDesc.offset = 0;
@@ -41,30 +45,41 @@ void CudaResources::bindOutputImage(HANDLE win32Handle, VkDeviceSize allocationS
 	mipDesc.flags = cudaArraySurfaceLoadStore;
 	mipDesc.numLevels = 1;
 
-	checkCuda(cudaExternalMemoryGetMappedMipmappedArray(&outputMipArray, extMemOutput, &mipDesc), "Failed to map mipmapped array");
-	checkCuda(cudaGetMipmappedArrayLevel(&outputLevel0Array, outputMipArray, 0), "Failed to get mip level 0");
+	checkCuda(cudaExternalMemoryGetMappedMipmappedArray(&outputMipArray[index], extMemOutput[index], &mipDesc), "Failed to map mipmapped array");
+	checkCuda(cudaGetMipmappedArrayLevel(&outputLevel0Array[index], outputMipArray[index], 0), "Failed to get mip level 0");
 
 	cudaResourceDesc resDesc{};
 	resDesc.resType = cudaResourceTypeArray;
-	resDesc.res.array.array = outputLevel0Array;
+	resDesc.res.array.array = outputLevel0Array[index];
 
-	checkCuda(cudaCreateSurfaceObject(&outputSurface, &resDesc), "Failed to create CUDA surface object");
+	checkCuda(cudaCreateSurfaceObject(&outputSurface[index], &resDesc), "Failed to create CUDA surface object");
 }
 
-void CudaResources::releaseOutputImage() noexcept {
-	if (outputSurface != 0) {
-		cudaDestroySurfaceObject(outputSurface);
-		outputSurface = 0;
-	}
-	outputLevel0Array = nullptr;
 
-	if (outputMipArray != nullptr) {
-		cudaFreeMipmappedArray(outputMipArray);
-		outputMipArray = nullptr;
+
+void CudaResources::releaseOutputImage(uint32_t index) noexcept {
+	if (index >= extMemOutput.size()) {
+		return;
 	}
-	if (extMemOutput != nullptr) {
-		cudaDestroyExternalMemory(extMemOutput);
-		extMemOutput = nullptr;
+	if (outputSurface[index] != 0) {
+		cudaDestroySurfaceObject(outputSurface[index]);
+		outputSurface[index] = 0;
+	}
+	outputLevel0Array[index] = nullptr;
+
+	if (outputMipArray[index] != nullptr) {
+		cudaFreeMipmappedArray(outputMipArray[index]);
+		outputMipArray[index] = nullptr;
+	}
+	if (extMemOutput[index] != nullptr) {
+		cudaDestroyExternalMemory(extMemOutput[index]);
+		extMemOutput[index] = nullptr;
+	}
+}
+
+void CudaResources::releaseAllOutputImages() noexcept {
+	for (uint32_t i = 0; i < static_cast<uint32_t>(extMemOutput.size()); ++i) {
+		releaseOutputImage(i);
 	}
 }
 

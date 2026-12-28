@@ -92,6 +92,7 @@ void DicomEngine::finalizeVolumeLoad(const std::optional<VolumeScene::PreparedDa
 			pipeline->updateVolumeDescriptors(activeVolume->getImageView(), activeVolume->getSampler());
 		}
 	}
+	
 }
 
 bool DicomEngine::loadVolume(const std::filesystem::path& path) {
@@ -236,18 +237,61 @@ void DicomEngine::run() {
 
 				xrInput.Update(xrFrame.predictedDisplayTime);
 				const auto& hands = xrInput.GetControllerStates();
-				const auto& right = hands[1];
 
-				if (right.isPoseValid && right.squeeze > 0.5f) {
+				const auto& left = hands[0];
+				const auto& right = hands[1];
+				bool leftGrip = left.isPoseValid && left.squeeze > 0.5f;
+				bool rightGrip = right.isPoseValid && right.squeeze > 0.5f;
+
+				bool leftTrigger = left.isPoseValid && left.trigger > 0.5f;
+				if (leftTrigger) {
+					// Normalna skierowana "przed" lewy kontroler (-Z w przestrzeni kontrolera)
+					glm::vec3 worldPlanePos = left.position;
+					glm::vec3 worldPlaneNormal = left.orientation * glm::vec3(0.0f, 0.0f, -1.0f);
+
+					// Przeniesienie płaszczyzny do układu modelu (raz na klatkę na CPU)
+					glm::mat4 invModel = glm::inverse(volumeModelMatrix);
+					glm::vec3 localPlanePos = glm::vec3(invModel * glm::vec4(worldPlanePos, 1.0f));
+					glm::vec3 localPlaneNormal = glm::normalize(glm::transpose(glm::mat3(volumeModelMatrix)) * worldPlaneNormal);
+
+					pushConstants.clipPlanePos = glm::vec4(localPlanePos, 1.0f);
+					pushConstants.clipPlaneNormal = glm::vec4(localPlaneNormal, 0.0f);
+				} else {
+					pushConstants.clipPlanePos.w = 0.0f;
+				}
+
+				if (leftGrip && rightGrip) {
+					// both hands scailing
+					glm::vec3 midPoint = 0.5f * (left.position + right.position);
+					float currentDist = glm::max(glm::distance(left.position, right.position), 0.02f);
+
+					if (!isTwoHandScaling) {
+						isTwoHandScaling = true;
+						isGrabbing = false;
+						initialHandDistance = currentDist;
+						initialModelMatrix = volumeModelMatrix;
+						initialScaleCenter = midPoint;
+					} else {
+						float scaleFactor = glm::clamp(currentDist / initialHandDistance, 0.2f, 5.0f);
+						glm::mat4 scaleAroundMid =
+							glm::translate(glm::mat4(1.0f), midPoint) *
+							glm::scale(glm::mat4(1.0f), glm::vec3(scaleFactor)) *
+							glm::translate(glm::mat4(1.0f), -initialScaleCenter);
+						volumeModelMatrix = scaleAroundMid * initialModelMatrix;
+					}
+				} else if (rightGrip) {
+					// right hand rotating
 					glm::mat4 rightMat = right.toMatrix();
 					if (!isGrabbing) {
 						isGrabbing = true;
+						isTwoHandScaling = false;
 						grabOffset = glm::inverse(rightMat) * volumeModelMatrix;
 					} else {
 						volumeModelMatrix = rightMat * grabOffset;
 					}
-				} else {
+				} else { // no action expected
 					isGrabbing = false;
+					isTwoHandScaling = false;
 				}
 				
 				if (hands[1].squeeze > 0.5f) {
@@ -256,7 +300,13 @@ void DicomEngine::run() {
 				}
 
 				static bool volumePositioned = false;
-				bool recenterPressed = (glfwGetKey(vulkanWindow.getGLFWwindow(), GLFW_KEY_R) == GLFW_PRESS);
+
+				static bool prevRightStickClick = false;
+				bool rightStickClick = right.isActive && right.thumbstickClick;
+				bool recenterPressed =
+					(glfwGetKey(vulkanWindow.getGLFWwindow(), GLFW_KEY_R) == GLFW_PRESS) ||
+					(rightStickClick && !prevRightStickClick);
+				prevRightStickClick = rightStickClick;
 
 				if (!volumePositioned || recenterPressed) {
 					const auto& p0 = xrFrame.views[0].pose.position;
@@ -270,7 +320,13 @@ void DicomEngine::run() {
 					forward = (glm::length(forward) > 0.001f) ? glm::normalize(forward) : glm::vec3(0.0f, 0.0f, -1.0f);
 
 					glm::vec3 targetPos = headPos + forward * 0.55f;
-					volumeModelMatrix = glm::translate(glm::mat4(1.0f), targetPos) * glm::scale(glm::mat4(1.0f), glm::vec3(0.30f));
+
+					float rawScale = activeVolume ? activeVolume->getPhysicalMaxSizeMeters() : 0.30f;
+					float baseScale = glm::clamp(rawScale, 0.02f, 0.60f);
+					volumeModelMatrix = glm::translate(glm::mat4(1.0f), targetPos) * glm::scale(glm::mat4(1.0f), glm::vec3(baseScale));
+
+
+					std::cout << "[OpenXR] baseScale = " << baseScale << " m\n";
 
 					if (!volumePositioned) {
 						float ipd = glm::distance(glm::vec3(p0.x, p0.y, p0.z), glm::vec3(p1.x, p1.y, p1.z));

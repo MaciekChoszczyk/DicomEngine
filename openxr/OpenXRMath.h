@@ -23,7 +23,7 @@ namespace OpenXRMath {
 
         // Vulkan clip space: depth [0, 1], flipped Y matching proj[1][1] *= -1.0f
         result[1][1] = -2.0f / tanHeight;
-        result[2][1] = (tanUp + tanDown) / tanHeight;
+        result[2][1] = -(tanUp + tanDown) / tanHeight;
 
         result[2][2] = -farZ / (farZ - nearZ);
         result[3][2] = -(farZ * nearZ) / (farZ - nearZ);

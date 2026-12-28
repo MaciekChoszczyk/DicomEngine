@@ -36,7 +36,10 @@ struct WindowingPushConstant {
     glm::vec4 clipOffsets; // 16
     float morphFactor;
 
-    float padding[8]; // 36
+    float padding[3]; // 12
+    glm::vec4 clipPlanePos;  
+    glm::vec4 clipPlaneNormal;
+
     // 
 };
 

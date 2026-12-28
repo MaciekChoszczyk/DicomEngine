@@ -18,6 +18,12 @@ VolumeScene::VolumeScene(
     float sizeZ = data.depth * static_cast<float>(data.spacingZ);
     float maxSize = std::max({ sizeX, sizeY, sizeZ, 0.0001f });
 
+    physicalMaxSizeMeters = maxSize * 0.001f;
+
+    std::cout << "[VolumeScene] Physical size: "
+        << sizeX << " x " << sizeY << " x " << sizeZ << " mm "
+        << "(max = " << physicalMaxSizeMeters << " m)\n";
+
     volumeScale = glm::vec4(
         sizeX / maxSize,
         sizeY / maxSize,

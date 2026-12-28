@@ -10,8 +10,10 @@
 
 # macroGrid change float* to 3d texture / 16 bytes instead 32
 
-# fix scaling to be correct like real-life CT/CBCT
+# scailing fixed but need to check for micro-ct
 
 # VR — auto-recenter po starcie
 
 # OpenXR — cleanup + controller profiles 
+
+# VR - passthrough

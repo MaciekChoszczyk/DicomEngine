@@ -34,6 +34,7 @@ public:
 
     const std::vector<float>& getHistogram() const { return histogram; }
     glm::vec4 getVolumeScale() const { return volumeScale; }
+    float getPhysicalMaxSizeMeters() const { return physicalMaxSizeMeters; }
     float getRescaleSlope() const { return rescaleSlope; }
     float getRescaleIntercept() const { return rescaleIntercept; }
 
@@ -60,6 +61,7 @@ private:
     std::unique_ptr<VolumeTexture3D> texture;
     std::vector<float> histogram;
     glm::vec4 volumeScale{ 1.0f };
+    float physicalMaxSizeMeters = 0.30f;
     float rescaleSlope = 1.0f;
     float rescaleIntercept = 0.0f;
 };

@@ -153,11 +153,10 @@ namespace {
 		float ndcY = v * 2.0f - 1.0f;
 
 		float4 nearWorld = mulMat4(pc.invViewProj, make_float4(ndcX, ndcY, 0.0f, 1.0f));
+
+		float3 rayOrigin = make_float3(pc.cameraPos.x, pc.cameraPos.y, pc.cameraPos.z);
 		float4 farWorld = mulMat4(pc.invViewProj, make_float4(ndcX, ndcY, 1.0f, 1.0f));
-
-		float3 rayOrigin = make_float3(nearWorld.x / nearWorld.w, nearWorld.y / nearWorld.w, nearWorld.z / nearWorld.w);
 		float3 farPoint = make_float3(farWorld.x / farWorld.w, farWorld.y / farWorld.w, farWorld.z / farWorld.w);
-
 		float3 rayDir = normalize3(farPoint - rayOrigin);
 
 		float3 scale = make_float3(pc.volumeScale.x, pc.volumeScale.y, pc.volumeScale.z);
@@ -204,12 +203,39 @@ namespace {
 
 		const float opacityScale = stepSize * 128.0f;
 
+		float tPlane = -1.0f;
+		if (pc.clipPlanePos.w > 0.5f) {
+			float3 planePos = make_float3(pc.clipPlanePos.x, pc.clipPlanePos.y, pc.clipPlanePos.z);
+			float3 planeNormal = make_float3(pc.clipPlaneNormal.x, pc.clipPlaneNormal.y, pc.clipPlaneNormal.z);
+			float denom = rayDir.x * planeNormal.x + rayDir.y * planeNormal.y + rayDir.z * planeNormal.z;
+			if (fabsf(denom) > 1e-6f) {
+				float3 p0o = planePos - rayOrigin;
+				float hitT = (p0o.x * planeNormal.x + p0o.y * planeNormal.y + p0o.z * planeNormal.z) / denom;
+				if (hitT >= tEnter && hitT <= tExit) {
+					tPlane = hitT;
+				}
+			}
+		}
+
+
 		for (int i = 0; i < maxSteps; ++i) {
 			if (t > tExit || accAlpha >= 0.99f) {
 				break;
 			}
 
 			float3 pos = rayOrigin + rayDir * t;
+
+			if (pc.clipPlanePos.w > 0.5f) {
+				float3 planePos = make_float3(pc.clipPlanePos.x, pc.clipPlanePos.y, pc.clipPlanePos.z);
+				float3 planeNormal = make_float3(pc.clipPlaneNormal.x, pc.clipPlaneNormal.y, pc.clipPlaneNormal.z);
+				float3 diff = pos - planePos;
+				float dist = diff.x * planeNormal.x + diff.y * planeNormal.y + diff.z * planeNormal.z;
+				if (dist > 0.0f) {
+					t += stepSize;
+					continue;
+				}
+			}
+
 			float3 uvw = (pos - boxMin) / scale;
 			uvw.y = 1.0f - uvw.y;
 
@@ -263,7 +289,11 @@ namespace {
 			t += stepSize;
 		}
 
-		
+		if (tPlane > 0.0f) {
+			accColor.x = accColor.x * 0.85f + 0.05f;
+			accColor.y = accColor.y * 0.85f + 0.25f;
+			accColor.z = accColor.z * 0.85f + 0.45f;
+		}
 		surf2Dwrite(make_float4(accColor.x, accColor.y, accColor.z, 1.0f), outputSurface, x * sizeof(float4), y);
 	}
 } 
@@ -316,6 +346,7 @@ void CudaDvrPipeline::rebuildMacroGrid(const CudaFrameContext& ctx) {
 		size_t totalCells = static_cast<size_t>(macroGridDim.x) * macroGridDim.y * macroGridDim.z;
 		cudaMalloc(&d_macroGrid, totalCells * sizeof(float));
 	}
+
 
 	dim3 block(4, 4, 4);
 	dim3 grid(

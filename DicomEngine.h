@@ -102,4 +102,9 @@ private:
 
 	bool isGrabbing = false;
 	glm::mat4 grabOffset{ 1.0f };
+
+	bool isTwoHandScaling = false;
+	float initialHandDistance = 0.0f;
+	glm::mat4 initialModelMatrix{ 1.0f };
+	glm::vec3 initialScaleCenter{ 0.0f };
 };

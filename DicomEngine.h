@@ -24,6 +24,8 @@
 #include "cudaPipelines/CudaDvrPipeline.h"
 #include "cudaPipelines/CudaPathTracingPipeline.h"
 
+#include "openxr/OpenXRInput.h"
+
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <vulkan/vulkan.h>
@@ -95,4 +97,9 @@ private:
 	VkImage renderView(VkCommandBuffer commandBuffer, const glm::mat4& proj, const glm::mat4& view, const FrameState& frame, VkExtent2D extent, uint32_t eyeIndex = 0);
 	void renderUI(VkCommandBuffer commandBuffer);
 	void insertViewBarrier(VkCommandBuffer commandBuffer);
+
+	OpenXRInput xrInput;
+
+	bool isGrabbing = false;
+	glm::mat4 grabOffset{ 1.0f };
 };

@@ -118,7 +118,9 @@ DicomEngine::DicomEngine(const std::optional<std::filesystem::path>& initialVolu
 			vulkanDevice.getDevice(),
 			vulkanDevice.getQueueFamilies().graphicsFamily.value())) {
 			xrContext.CreateSwapchains();
+			xrInput.Initialize(xrContext.GetInstance(), xrContext.GetSession(), xrContext.GetReferenceSpace());
 		}
+
 	}
 
 	inputManager.init(vulkanWindow.getGLFWwindow());
@@ -163,6 +165,7 @@ DicomEngine::~DicomEngine() noexcept {
 	vkDeviceWaitIdle(vulkanDevice.getDevice());
 
 	if (xrContext.IsActive()) {
+		xrInput.Shutdown();
 		xrContext.Shutdown(); 
 	}
 
@@ -230,6 +233,27 @@ void DicomEngine::run() {
 			VkImage sourceImageToBlit = VK_NULL_HANDLE;
 
 			if (xrFrameActive && xrFrame.shouldRender && xrFrame.views.size() == 2) { // XR session active and rendering
+
+				xrInput.Update(xrFrame.predictedDisplayTime);
+				const auto& hands = xrInput.GetControllerStates();
+				const auto& right = hands[1];
+
+				if (right.isPoseValid && right.squeeze > 0.5f) {
+					glm::mat4 rightMat = right.toMatrix();
+					if (!isGrabbing) {
+						isGrabbing = true;
+						grabOffset = glm::inverse(rightMat) * volumeModelMatrix;
+					} else {
+						volumeModelMatrix = rightMat * grabOffset;
+					}
+				} else {
+					isGrabbing = false;
+				}
+				
+				if (hands[1].squeeze > 0.5f) {
+					std::cout << "[Right hand] pos: (" << hands[1].position.x << ", "
+						<< hands[1].position.y << ", " << hands[1].position.z << ")\n";
+				}
 
 				static bool volumePositioned = false;
 				bool recenterPressed = (glfwGetKey(vulkanWindow.getGLFWwindow(), GLFW_KEY_R) == GLFW_PRESS);

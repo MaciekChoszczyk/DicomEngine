@@ -115,6 +115,8 @@ add_executable(DicomEngine
     "VolumeScene.cpp"
     "openxr/OpenXRContext.h"
     "openxr/OpenXRContext.cpp"
+    "openxr/OpenXRInput.h"
+    "openxr/OpenXRInput.cpp"
 )
 
 add_custom_command(TARGET DicomEngine POST_BUILD

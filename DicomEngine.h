@@ -25,6 +25,7 @@
 #include "cudaPipelines/CudaPathTracingPipeline.h"
 
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <vulkan/vulkan.h>
 
 #include <memory>
@@ -69,6 +70,10 @@ private:
 	std::unique_ptr<VulkanUI> vulkanUI;
 
 	std::array<std::unique_ptr<VulkanImage>, 2> cudaOutputImage;
+	VkExtent2D cudaExtent{ 0, 0 };
+	glm::mat4 volumeModelMatrix =glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, -0.55f)) * glm::scale(glm::mat4(1.0f), glm::vec3(0.30f));
+
+
 	std::unique_ptr<CudaResources> cudaResources;
 	std::unique_ptr<CudaMipPipeline> cudaMipPipeline;
 

@@ -203,6 +203,14 @@ void DicomEngine::run() {
 
 		if (commandBuffer != VK_NULL_HANDLE) {
 			VkExtent2D extent = vulkanSwapChain->getExtent();
+
+			bool isCudaMode = (currentRenderMode == RenderMode::CudaMip ||
+				currentRenderMode == RenderMode::CudaPathTrace ||
+				currentRenderMode == RenderMode::CudaDvr);
+			VkExtent2D renderExtent = isCudaMode ? cudaExtent : extent;
+
+
+
 			glm::mat4 view = camera->getViewMatrix();
 
 			if (view != prevViewMatrix) {
@@ -222,20 +230,46 @@ void DicomEngine::run() {
 			VkImage sourceImageToBlit = VK_NULL_HANDLE;
 
 			if (xrFrameActive && xrFrame.shouldRender && xrFrame.views.size() == 2) { // XR session active and rendering
+
+				static bool volumePositioned = false;
+				bool recenterPressed = (glfwGetKey(vulkanWindow.getGLFWwindow(), GLFW_KEY_R) == GLFW_PRESS);
+
+				if (!volumePositioned || recenterPressed) {
+					const auto& p0 = xrFrame.views[0].pose.position;
+					const auto& p1 = xrFrame.views[1].pose.position;
+					glm::vec3 headPos = 0.5f * (glm::vec3(p0.x, p0.y, p0.z) + glm::vec3(p1.x, p1.y, p1.z));
+
+					const auto& q = xrFrame.views[0].pose.orientation;
+					glm::quat headRot(q.w, q.x, q.y, q.z);
+					glm::vec3 forward = headRot * glm::vec3(0.0f, 0.0f, -1.0f);
+					forward.y = 0.0f;
+					forward = (glm::length(forward) > 0.001f) ? glm::normalize(forward) : glm::vec3(0.0f, 0.0f, -1.0f);
+
+					glm::vec3 targetPos = headPos + forward * 0.55f;
+					volumeModelMatrix = glm::translate(glm::mat4(1.0f), targetPos) * glm::scale(glm::mat4(1.0f), glm::vec3(0.30f));
+
+					if (!volumePositioned) {
+						float ipd = glm::distance(glm::vec3(p0.x, p0.y, p0.z), glm::vec3(p1.x, p1.y, p1.z));
+						std::cout << "[OpenXR] IPD: " << (ipd * 1000.0f) << " mm | Model placed at ("
+							<< targetPos.x << ", " << targetPos.y << ", " << targetPos.z << ")\n";
+					}
+					volumePositioned = true;
+				}
+
 				frameIndex = 0;
 				const auto& swapchains = xrContext.GetSwapchains();
 				for (uint32_t eye = 0; eye < 2; eye++) {
 					glm::mat4 proj = OpenXRMath::createProjectionMatrix(xrFrame.views[eye].fov, 0.002f, 100.0f);
-					glm::mat4 eyeView = OpenXRMath::createViewMatrix(xrFrame.views[eye].pose) * view;
+					glm::mat4 eyeView = OpenXRMath::createViewMatrix(xrFrame.views[eye].pose) * volumeModelMatrix; // * view
 
-					sourceImageToBlit = renderView(commandBuffer, proj, eyeView, frame, extent, eye);
+					sourceImageToBlit = renderView(commandBuffer, proj, eyeView, frame, renderExtent, eye);
 
 					uint32_t xrImageIndex = 0;
 					if (xrContext.AcquireAndWaitSwapchainImage(eye, xrImageIndex)) {
 						xrAcquiredEye[eye] = true;
 						VkImage dstImage = swapchains[eye].images[xrImageIndex].image;
 						VkExtent2D dstExtent = { swapchains[eye].width, swapchains[eye].height };
-						blitImageToXrSwapchain(commandBuffer, sourceImageToBlit, extent, dstImage, dstExtent);
+						blitImageToXrSwapchain(commandBuffer, sourceImageToBlit, renderExtent, dstImage, dstExtent);
 					}
 
 					if (eye == 0 &&
@@ -302,12 +336,16 @@ void DicomEngine::initVulkanPipelines() {
 }
 
 void DicomEngine::initCudaInterop() {
-	uint32_t width = vulkanSwapChain->getExtent().width;
-	uint32_t height = vulkanSwapChain->getExtent().height;
+	if (xrContext.IsActive() && !xrContext.GetSwapchains().empty()) {
+		const auto& sc = xrContext.GetSwapchains()[0];
+		cudaExtent = { sc.width, sc.height };
+	} else {
+		cudaExtent = vulkanSwapChain->getExtent();
+	}
 
 	for (uint32_t i = 0; i < 2; ++i) {
 		cudaOutputImage[i] = std::make_unique<VulkanImage>(
-			vulkanDevice, width, height,
+			vulkanDevice, cudaExtent.width, cudaExtent.height,
 			VK_FORMAT_R32G32B32A32_SFLOAT,
 			VK_IMAGE_TILING_OPTIMAL,
 			VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
@@ -316,7 +354,7 @@ void DicomEngine::initCudaInterop() {
 		);
 
 		cudaOutputImage[i]->transitionLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-		cudaResources->bindOutputImage(i, cudaOutputImage[i]->getWin32Handle(), cudaOutputImage[i]->getAllocationSize(), width, height);
+		cudaResources->bindOutputImage(i, cudaOutputImage[i]->getWin32Handle(), cudaOutputImage[i]->getAllocationSize(), cudaExtent.width, cudaExtent.height);
 	}
 
 	cudaMipPipeline = std::make_unique<CudaMipPipeline>();

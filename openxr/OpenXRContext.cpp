@@ -22,6 +22,12 @@ void OpenXRContext::Shutdown() {
         xrDestroySpace(referenceSpace);
         referenceSpace = XR_NULL_HANDLE;
     }
+
+    if (passthroughHTC != XR_NULL_HANDLE && pfnDestroyPassthroughHTC) {
+        pfnDestroyPassthroughHTC(passthroughHTC);
+        passthroughHTC = XR_NULL_HANDLE;
+    }
+
     if (session != XR_NULL_HANDLE) {
         xrDestroySession(session);
         session = XR_NULL_HANDLE;
@@ -67,7 +73,9 @@ bool OpenXRContext::CreateInstance(const std::string& appName) {
     }
 #endif
     std::vector<const char*> enabledExtensions = {
-        XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME
+        XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME,
+        "XR_HTC_passthrough",
+        "XR_HTC_vive_focus3_controller_interaction"
     };
 
     XrInstanceCreateInfo createInfo{ XR_TYPE_INSTANCE_CREATE_INFO };
@@ -81,6 +89,22 @@ bool OpenXRContext::CreateInstance(const std::string& appName) {
     createInfo.enabledApiLayerNames = enabledLayers.empty() ? nullptr : enabledLayers.data();
     createInfo.enabledExtensionCount = static_cast<uint32_t>(enabledExtensions.size());
     createInfo.enabledExtensionNames = enabledExtensions.data();
+
+    uint32_t extCount = 0;
+    xrEnumerateInstanceExtensionProperties(nullptr, 0, &extCount, nullptr);
+    std::vector<XrExtensionProperties> availableExts(extCount, { XR_TYPE_EXTENSION_PROPERTIES });
+    xrEnumerateInstanceExtensionProperties(nullptr, extCount, &extCount, availableExts.data());
+
+    std::cout << "[OpenXR] Extensions containing passthrough/blend/htc/fb:\n";
+    for (const auto& ext : availableExts) {
+        std::string name = ext.extensionName;
+        if (name.find("passthrough") != std::string::npos ||
+            name.find("PASSTHROUGH") != std::string::npos ||
+            name.find("HTC") != std::string::npos ||
+            name.find("FB_") != std::string::npos) {
+            std::cout << "  - " << name << "\n";
+        }
+    }
 
     XrResult res = xrCreateInstance(&createInfo, &instance);
     if (XR_FAILED(res)) {
@@ -117,6 +141,18 @@ bool OpenXRContext::InitializeSystem() {
     if (XR_FAILED(res)) {
         std::cerr << "[OpenXR] xrGetSystemProperties failed! Code: " << res << "\n";
         return false;
+    }
+
+    uint32_t blendCount = 0;
+    xrEnumerateEnvironmentBlendModes(
+        instance, systemId, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &blendCount, nullptr);
+    std::vector<XrEnvironmentBlendMode> blendModes(blendCount);
+    xrEnumerateEnvironmentBlendModes(
+        instance, systemId, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, blendCount, &blendCount, blendModes.data());
+
+    std::cout << "[OpenXR] Supported blend modes:\n";
+    for (auto mode : blendModes) {
+        std::cout << "  - " << mode << " (1=OPAQUE, 2=ADDITIVE, 3=ALPHA_BLEND)\n";
     }
 
     std::cout << "[OpenXR] System: " << systemProps.systemName << "\n"
@@ -240,6 +276,9 @@ bool OpenXRContext::CreateSession(VkInstance vkInstance, VkPhysicalDevice physic
         return false;
     }
 
+    xrGetInstanceProcAddr(instance, "xrCreatePassthroughHTC", reinterpret_cast<PFN_xrVoidFunction*>(&pfnCreatePassthroughHTC));
+    xrGetInstanceProcAddr(instance, "xrDestroyPassthroughHTC", reinterpret_cast<PFN_xrVoidFunction*>(&pfnDestroyPassthroughHTC));
+
     std::cout << "[OpenXR] Session and LOCAL reference space created.\n";
     return true;
 }
@@ -261,6 +300,16 @@ void OpenXRContext::PollEvents() {
                 if (XR_SUCCEEDED(xrBeginSession(session, &beginInfo))) {
                     sessionRunning = true;
                     std::cout << "[OpenXR] Session started (READY -> RUNNING).\n";
+
+                    std::cout << "[OpenXR] DEBUG pfnCreatePassthroughHTC=" << (pfnCreatePassthroughHTC ? "OK" : "NULL")
+                        << " handle=" << passthroughHTC << "\n";
+
+                    if (enablePassthrough && passthroughHTC == XR_NULL_HANDLE && pfnCreatePassthroughHTC) {
+                        XrPassthroughCreateInfoHTC ptInfo{ XR_TYPE_PASSTHROUGH_CREATE_INFO_HTC };
+                        ptInfo.form = XR_PASSTHROUGH_FORM_PLANAR_HTC;
+                        XrResult ptRes = pfnCreatePassthroughHTC(session, &ptInfo, &passthroughHTC);
+                        std::cout << "[OpenXR] xrCreatePassthroughHTC (after BeginSession) result: " << ptRes << "\n";
+                    }
                 } else {
                     std::cerr << "[OpenXR] xrBeginSession failed!\n";
                 }
@@ -434,15 +483,25 @@ void OpenXRContext::EndFrame(const XrFrameData& frameData) {
 
     std::vector<XrCompositionLayerProjectionView> projectionViews;
     XrCompositionLayerProjection layer{ XR_TYPE_COMPOSITION_LAYER_PROJECTION };
-    const XrCompositionLayerBaseHeader* layers[1] = {
-        reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer)
-    };
+    XrCompositionLayerPassthroughHTC ptLayer{ XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_HTC };
+    std::vector<const XrCompositionLayerBaseHeader*> layers;
 
     XrFrameEndInfo endInfo{ XR_TYPE_FRAME_END_INFO };
     endInfo.displayTime = frameData.predictedDisplayTime;
-    /// ALPHA_BLEND/ADDITIVE
     endInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
 
+    
+    if (enablePassthrough && passthroughHTC != XR_NULL_HANDLE) {
+        ptLayer.space = referenceSpace;
+        ptLayer.passthrough = passthroughHTC;
+        ptLayer.layerFlags = 0;
+        ptLayer.color.type = XR_TYPE_PASSTHROUGH_COLOR_HTC;
+        ptLayer.color.next = nullptr;
+        ptLayer.color.alpha = 1.0f;
+        layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&ptLayer));
+    }
+
+   
     if (frameData.shouldRender && frameData.views.size() == swapchains.size()) {
         projectionViews.resize(swapchains.size());
         for (size_t i = 0; i < swapchains.size(); i++) {
@@ -457,18 +516,18 @@ void OpenXRContext::EndFrame(const XrFrameData& frameData) {
             };
         }
 
+        layer.layerFlags = enablePassthrough
+            ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT
+            : 0;
         layer.space = referenceSpace;
         layer.viewCount = static_cast<uint32_t>(projectionViews.size());
         layer.views = projectionViews.data();
 
-        endInfo.layerCount = 1;
-        endInfo.layers = layers;
-    } else {
-        endInfo.layerCount = 0;
-        endInfo.layers = nullptr;
+        layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer));
     }
 
-    //xrEndFrame(session, &endInfo);
+    endInfo.layerCount = static_cast<uint32_t>(layers.size());
+    endInfo.layers = layers.empty() ? nullptr : layers.data();
 
     XrResult endRes = xrEndFrame(session, &endInfo);
     if (XR_FAILED(endRes)) {

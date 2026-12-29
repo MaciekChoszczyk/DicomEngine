@@ -71,4 +71,14 @@ private:
 	std::vector<XrViewConfigurationView> viewConfigs;
 	std::vector<XrSwapchainInfo> swapchains;
 	int64_t colorSwapchainFormat = VK_FORMAT_B8G8R8A8_UNORM;
+
+	PFN_xrCreatePassthroughHTC pfnCreatePassthroughHTC = nullptr;
+	PFN_xrDestroyPassthroughHTC pfnDestroyPassthroughHTC = nullptr;
+	XrPassthroughHTC passthroughHTC = XR_NULL_HANDLE;
+
+	// Disabled: XR_HTC_passthrough returns XR_SUCCESS (CMD_PASSTHROUGH_SUPPORT: 1)
+	// with no OpenXR validation errors, but submitting XrCompositionLayerPassthroughHTC
+	// renders a black screen on VIVE Focus 3 (PCVR via VBS + SteamVR/OpenXR v2.19.7).
+	// Kept behind a flag pending feedback from Khronos OpenXR Discord / HTC forums.
+	bool enablePassthrough = false;
 };

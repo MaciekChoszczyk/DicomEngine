@@ -167,7 +167,7 @@ namespace {
 		float tExit = 0.0f;
 
 		if (!intersectAABB(rayOrigin, rayDir, boxMin, boxMax, tEnter, tExit)) {
-			surf2Dwrite(make_float4(0.0f, 0.0f, 0.0f, 1.0f), outputSurface, x * sizeof(float4), y);
+			surf2Dwrite(make_float4(0.0f, 0.0f, 0.0f, 0.0f), outputSurface, x * sizeof(float4), y); // 0 alpha for vr passthrough
 			return;
 		}
 
@@ -294,7 +294,7 @@ namespace {
 			accColor.y = accColor.y * 0.85f + 0.25f;
 			accColor.z = accColor.z * 0.85f + 0.45f;
 		}
-		surf2Dwrite(make_float4(accColor.x, accColor.y, accColor.z, 1.0f), outputSurface, x * sizeof(float4), y);
+		surf2Dwrite(make_float4(accColor.x, accColor.y, accColor.z, accAlpha), outputSurface, x * sizeof(float4), y);
 	}
 } 
 

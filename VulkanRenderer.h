@@ -1,6 +1,6 @@
 #pragma once
 
-#include "VulkanWindow.h"
+#include "platform/glfw/VulkanWindow.h"
 #include "VulkanDevice.h"
 #include "VulkanSwapChain.h"
 #include "VulkanFramebuffers.h"

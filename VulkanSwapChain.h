@@ -1,7 +1,7 @@
 #pragma once
 
 #include "VulkanDevice.h"
-#include "VulkanWindow.h"	
+#include "platform/glfw/VulkanWindow.h"	
 
 #include <vector>
 #include <stdexcept>

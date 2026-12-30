@@ -1,6 +1,6 @@
 #pragma once
 
-#include "InputManager.h"
+#include "platform/glfw/GlfwInput.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -15,7 +15,7 @@ public:
 	virtual glm::mat4 getViewMatrix() const = 0;
 	virtual glm::vec3 getPosition() const = 0;
 
-    virtual void update(const InputManager& input, float deltaTime) = 0;
+    virtual void update(const GlfwInput& input, float deltaTime) = 0;
 };
 
 class FlyCamera : public Camera {
@@ -25,7 +25,7 @@ public:
 	glm::mat4 getViewMatrix() const override;
 	glm::vec3 getPosition() const override;
 	
-	void update(const InputManager& input, float deltaTime) override;
+	void update(const GlfwInput& input, float deltaTime) override;
 
 private:
 	glm::vec3 position;

@@ -2,7 +2,7 @@
 
 #include "VulkanTypes.h"
 #include "VulkanUI.h"
-#include "VulkanWindow.h"
+#include "platform/glfw/VulkanWindow.h"
 #include "openxr/OpenXRContext.h"
 #include "VulkanDevice.h"
 #include "VulkanSwapChain.h"
@@ -10,8 +10,8 @@
 #include "VulkanFramebuffers.h"
 #include "VulkanRenderer.h"
 #include "VulkanImage.h"
-#include "InputManager.h"
-#include "InputHandler.h"
+#include "platform/glfw/GlfwInput.h"
+#include "input/InputHandler.h"
 #include "Camera.h"
 #include "TransferFunction.h"
 #include "VolumeScene.h"
@@ -60,7 +60,7 @@ private:
 
 	WindowingPushConstant pushConstants{};
 
-	InputManager inputManager;
+	GlfwInput glfwInput;
 	InputHandler inputHandler;
 
 	std::unique_ptr<Camera> camera;

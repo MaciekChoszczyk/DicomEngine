@@ -1,6 +1,6 @@
 #pragma once
 
-#include <VulkanWindow.h>
+#include <platform/glfw/VulkanWindow.h>
 #include "openxr/OpenXRContext.h"
 
 #define GLFW_INCLUDE_VULKAN

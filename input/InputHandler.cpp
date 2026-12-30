@@ -1,6 +1,6 @@
 #include "InputHandler.h"
 
-FrameState InputHandler::update(const InputManager& input, Camera& camera, bool blockMouse) {
+FrameState InputHandler::update(const GlfwInput& input, Camera& camera, bool blockMouse) {
     FrameState state{};
 
     state.time = static_cast<float>(glfwGetTime());

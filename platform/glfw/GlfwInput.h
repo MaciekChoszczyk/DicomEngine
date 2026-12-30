@@ -10,10 +10,10 @@
 
 #include <glm/glm.hpp>
 
-class InputManager {
+class GlfwInput {
 public:
-	InputManager() = default;
-	~InputManager() = default;
+	GlfwInput() = default;
+	~GlfwInput() = default;
 
 	void init(GLFWwindow* window);
 	void update();

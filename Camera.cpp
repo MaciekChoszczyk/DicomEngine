@@ -17,7 +17,7 @@ glm::vec3 FlyCamera::getPosition() const {
 	return position;
 }
 
-void FlyCamera::update(const InputManager& input, float deltaTime) {
+void FlyCamera::update(const GlfwInput& input, float deltaTime) {
 	float xoffset = static_cast<float>(input.getMouseDeltaX()) * mouseSensitivity;
 	float yoffset = static_cast<float>(input.getMouseDeltaY()) * mouseSensitivity;
 

@@ -1,6 +1,6 @@
-#include "InputManager.h"
+#include "GlfwInput.h"
 
-void InputManager::init(GLFWwindow* window) {
+void GlfwInput::init(GLFWwindow* window) {
 	glfwSetWindowUserPointer(window, this);
 
 	glfwSetKeyCallback(window, keyCallback);
@@ -9,14 +9,14 @@ void InputManager::init(GLFWwindow* window) {
 	glfwSetScrollCallback(window, scrollCallback);
 }
 
-void InputManager::update() {
+void GlfwInput::update() {
 	deltaX = 0.0;
 	deltaY = 0.0;
 	scrollY = 0.0;
 }
 
-void InputManager::keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
-	auto* self = static_cast<InputManager*>(glfwGetWindowUserPointer(window));
+void GlfwInput::keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
+	auto* self = static_cast<GlfwInput*>(glfwGetWindowUserPointer(window));
 	if (!self) { return; }
 
 	if (key >= 0 && key <= GLFW_KEY_LAST) {
@@ -29,8 +29,8 @@ void InputManager::keyCallback(GLFWwindow* window, int key, int scancode, int ac
 	
 }
 
-void InputManager::cursorPosCallback(GLFWwindow* window, double xpos, double ypos) {
-	auto* self = static_cast<InputManager*>(glfwGetWindowUserPointer(window));
+void GlfwInput::cursorPosCallback(GLFWwindow* window, double xpos, double ypos) {
+	auto* self = static_cast<GlfwInput*>(glfwGetWindowUserPointer(window));
 	if (!self) { return; }
 	if (self->firstMouse) {
 		self->lastX = xpos;
@@ -43,8 +43,8 @@ void InputManager::cursorPosCallback(GLFWwindow* window, double xpos, double ypo
 	self->lastY = ypos;
 }
 
-void InputManager::mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
-	auto* self = static_cast<InputManager*>(glfwGetWindowUserPointer(window));
+void GlfwInput::mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
+	auto* self = static_cast<GlfwInput*>(glfwGetWindowUserPointer(window));
 	if (!self) { return; }
 	if (button >= 0 && button <= GLFW_MOUSE_BUTTON_LAST) {
 		if (action == GLFW_PRESS) {
@@ -55,50 +55,50 @@ void InputManager::mouseButtonCallback(GLFWwindow* window, int button, int actio
 	}
 }
 
-void InputManager::scrollCallback(GLFWwindow* window, double xoffset, double yoffset) {
-	auto* self = static_cast<InputManager*>(glfwGetWindowUserPointer(window));
+void GlfwInput::scrollCallback(GLFWwindow* window, double xoffset, double yoffset) {
+	auto* self = static_cast<GlfwInput*>(glfwGetWindowUserPointer(window));
 	if (!self) { return; }
 	self->scrollY += yoffset;
 }
 
-bool InputManager::isKeyPressed(int key) const {
+bool GlfwInput::isKeyPressed(int key) const {
 	if (key >= 0 && key <= GLFW_KEY_LAST) {
 		return keys[key];
 	}
 	return false;
 }
 
-bool InputManager::isMouseButtonPressed(int button) const {
+bool GlfwInput::isMouseButtonPressed(int button) const {
 	if (button >= 0 && button <= GLFW_MOUSE_BUTTON_LAST) {
 		return mouse[button];
 	}
 	return false;
 }
 
-double InputManager::getMousePosX() const {
+double GlfwInput::getMousePosX() const {
 	return lastX;
 }
 
-double InputManager::getMousePosY() const {
+double GlfwInput::getMousePosY() const {
 	return lastY;
 }
 
-glm::vec2 InputManager::getMousePosXY() const {
+glm::vec2 GlfwInput::getMousePosXY() const {
 	return glm::vec2(lastX, lastY);
 }
 
-double InputManager::getMouseDeltaX() const {
+double GlfwInput::getMouseDeltaX() const {
 	return deltaX;
 }
 
-double InputManager::getMouseDeltaY() const {
+double GlfwInput::getMouseDeltaY() const {
 	return deltaY;
 }
 
-glm::vec2 InputManager::getMouseDeltaXY() const {
+glm::vec2 GlfwInput::getMouseDeltaXY() const {
 	return glm::vec2(deltaX, deltaY);
 }
 
-double InputManager::getScrollY() const {
+double GlfwInput::getScrollY() const {
 	return scrollY;
 }

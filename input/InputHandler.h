@@ -1,6 +1,6 @@
 #pragma once
 
-#include "InputManager.h"
+#include "platform/glfw/GlfwInput.h"
 #include "Camera.h"
 #include "VulkanTypes.h"
 
@@ -19,7 +19,7 @@ public:
     InputHandler() = default;
     ~InputHandler() = default;
 
-    FrameState update(const InputManager& input, Camera& camera, bool blockMouse = false);
+    FrameState update(const GlfwInput& input, Camera& camera, bool blockMouse = false);
 
 private:
     float lastFrameTime = 0.0f;

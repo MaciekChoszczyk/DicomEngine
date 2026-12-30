@@ -124,7 +124,7 @@ DicomEngine::DicomEngine(const std::optional<std::filesystem::path>& initialVolu
 
 	}
 
-	inputManager.init(vulkanWindow.getGLFWwindow());
+	glfwInput.init(vulkanWindow.getGLFWwindow());
 	glfwSetInputMode(vulkanWindow.getGLFWwindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
 
 
@@ -189,7 +189,7 @@ void DicomEngine::run() {
 		}
 
 		bool uiCapturesMouse = vulkanUI && ImGui::GetIO().WantCaptureMouse;
-		FrameState frame = inputHandler.update(inputManager, *camera, uiCapturesMouse);
+		FrameState frame = inputHandler.update(glfwInput, *camera, uiCapturesMouse);
 
 		if (frame.requestedRenderMode && currentRenderMode != *frame.requestedRenderMode) {
 			currentRenderMode = *frame.requestedRenderMode;
@@ -385,7 +385,7 @@ void DicomEngine::run() {
 
 		}
 
-		inputManager.update();
+		glfwInput.update();
 	}
 
 	vkDeviceWaitIdle(vulkanDevice.getDevice());

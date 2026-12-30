@@ -17,9 +17,9 @@ glm::vec3 FlyCamera::getPosition() const {
 	return position;
 }
 
-void FlyCamera::update(const GlfwInput& input, float deltaTime) {
-	float xoffset = static_cast<float>(input.getMouseDeltaX()) * mouseSensitivity;
-	float yoffset = static_cast<float>(input.getMouseDeltaY()) * mouseSensitivity;
+void FlyCamera::update(const InputSnapshot& input, float deltaTime) {
+	float xoffset = input.mouseDelta.x * mouseSensitivity;
+	float yoffset = input.mouseDelta.y * mouseSensitivity;
 
 	yaw += xoffset;
 	pitch += yoffset;
@@ -28,17 +28,17 @@ void FlyCamera::update(const GlfwInput& input, float deltaTime) {
 	if (pitch < -89.0f) pitch = -89.0f;
 
 	float speed = movementSpeed;
-	if (input.isKeyPressed(GLFW_KEY_LEFT_SHIFT)) {
+	if (input.sprintHeld) {
 		speed *= 2.5f;
 	}
 	float velocity = speed * deltaTime;
 
-	if (input.isKeyPressed(GLFW_KEY_W)) position += front * velocity;
-	if (input.isKeyPressed(GLFW_KEY_S)) position -= front * velocity;
-	if (input.isKeyPressed(GLFW_KEY_D)) position += right * velocity;
-	if (input.isKeyPressed(GLFW_KEY_A)) position -= right * velocity;
-	if (input.isKeyPressed(GLFW_KEY_SPACE)) position += up * velocity;
-	if (input.isKeyPressed(GLFW_KEY_LEFT_CONTROL)) position -= up * velocity;
+	if (input.moveForward)  position += front * velocity;
+	if (input.moveBackward) position -= front * velocity;
+	if (input.moveRight)    position += right * velocity;
+	if (input.moveLeft)     position -= right * velocity;
+	if (input.moveUp)       position += up * velocity;
+	if (input.moveDown)     position -= up * velocity;
 
 	updateCameraVectors();
 }

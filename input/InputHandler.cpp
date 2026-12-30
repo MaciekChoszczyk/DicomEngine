@@ -1,32 +1,41 @@
-#include "InputHandler.h"
+#include "input/InputHandler.h"
 
-FrameState InputHandler::update(const GlfwInput& input, Camera& camera, bool blockMouse) {
+FrameState InputHandler::update(const InputSnapshot& input, Camera& camera) {
     FrameState state{};
 
-    state.time = static_cast<float>(glfwGetTime());
+    state.time = input.time;
     state.deltaTime = state.time - lastFrameTime;
     lastFrameTime = state.time;
 
-    if (!blockMouse && input.isMouseButtonPressed(GLFW_MOUSE_BUTTON_RIGHT)) {
+    if (!input.blockMouse && input.rightMouseHeld) {
         state.isCameraMoving = true;
         camera.update(input, state.deltaTime);
     }
 
-    if (input.isKeyPressed(GLFW_KEY_1)) {
+    switch (input.requestedModeKey) {
+    case 1:
         state.requestedRenderMode = RenderMode::PathTrace;
         state.resetAccumulation = true;
-    } else if (input.isKeyPressed(GLFW_KEY_2)) {
+        break;
+    case 2:
         state.requestedRenderMode = RenderMode::Dvr;
-    } else if (input.isKeyPressed(GLFW_KEY_3)) {
+        break;
+    case 3:
         state.requestedRenderMode = RenderMode::Mip;
-    } else if (input.isKeyPressed(GLFW_KEY_4)) {
+        break;
+    case 4:
         state.requestedRenderMode = RenderMode::CudaMip;
-    } else if (input.isKeyPressed(GLFW_KEY_5)) {
+        break;
+    case 5:
         state.requestedRenderMode = RenderMode::CudaDvr;
         state.resetAccumulation = true;
-    } else if (input.isKeyPressed(GLFW_KEY_6)) {
+        break;
+    case 6:
         state.requestedRenderMode = RenderMode::CudaPathTrace;
         state.resetAccumulation = true;
+        break;
+    default:
+        break;
     }
 
     return state;

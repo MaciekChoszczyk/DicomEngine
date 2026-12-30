@@ -188,8 +188,11 @@ void DicomEngine::run() {
 			xrContext.PollEvents();
 		}
 
-		bool uiCapturesMouse = vulkanUI && ImGui::GetIO().WantCaptureMouse;
-		FrameState frame = inputHandler.update(glfwInput, *camera, uiCapturesMouse);
+		InputSnapshot snap{};
+		snap.blockMouse = vulkanUI && ImGui::GetIO().WantCaptureMouse;
+		glfwInput.packToSnapshot(snap);
+
+		FrameState frame = inputHandler.update(snap, *camera);
 
 		if (frame.requestedRenderMode && currentRenderMode != *frame.requestedRenderMode) {
 			currentRenderMode = *frame.requestedRenderMode;
@@ -235,7 +238,8 @@ void DicomEngine::run() {
 
 			if (xrFrameActive && xrFrame.shouldRender && xrFrame.views.size() == 2) { // XR session active and rendering
 
-				xrInput.Update(xrFrame.predictedDisplayTime);
+				xrInput.packToSnapshot(snap);
+
 				const auto& hands = xrInput.GetControllerStates();
 
 				const auto& left = hands[0];
@@ -303,9 +307,11 @@ void DicomEngine::run() {
 
 				static bool prevRightStickClick = false;
 				bool rightStickClick = right.isActive && right.thumbstickClick;
+
 				bool recenterPressed =
-					(glfwGetKey(vulkanWindow.getGLFWwindow(), GLFW_KEY_R) == GLFW_PRESS) ||
+					snap.recenterPressed ||
 					(rightStickClick && !prevRightStickClick);
+
 				prevRightStickClick = rightStickClick;
 
 				if (!volumePositioned || recenterPressed) {

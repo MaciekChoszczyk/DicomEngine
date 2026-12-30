@@ -1,4 +1,7 @@
 #pragma once
+
+#include "input/InputSnapshot.h"
+
 #include <array>
 
 #ifdef _DEBUG
@@ -17,6 +20,7 @@ public:
 
 	void init(GLFWwindow* window);
 	void update();
+	void packToSnapshot(InputSnapshot& out) const;
 
 	static void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods);
 	static void cursorPosCallback(GLFWwindow* window, double xpos, double ypos);

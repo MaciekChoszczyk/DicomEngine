@@ -269,3 +269,19 @@ void OpenXRInput::Update(XrTime predictedDisplayTime) {
         }
     }
 }
+
+void OpenXRInput::packToSnapshot(InputSnapshot& out) const {
+    out.xrActive = true;
+    for (size_t i = 0; i < 2; ++i) {
+        const auto& src = controllerStates[i];
+        auto& dst = out.hands[i];
+        dst.isActive = src.isActive;
+        dst.isPoseValid = src.isPoseValid;
+        dst.position = src.position;
+        dst.orientation = src.orientation;
+        dst.squeeze = src.squeeze;
+        dst.trigger = src.trigger;
+        dst.thumbstick = src.thumbstick;
+        dst.thumbstickClick = src.thumbstickClick;
+    }
+}

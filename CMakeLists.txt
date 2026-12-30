@@ -118,7 +118,6 @@ add_executable(DicomEngine
     "openxr/OpenXRInput.h"
     "openxr/OpenXRInput.cpp"
     "input/InputSnapshot.h"
-    "input/InputSnapshot.cpp"
 )
 
 add_custom_command(TARGET DicomEngine POST_BUILD

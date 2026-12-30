@@ -1,5 +1,6 @@
 #pragma once
 
+#include "input/InputSnapshot.h"
 #include <openxr/openxr.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -28,6 +29,8 @@ public:
 	bool Initialize(XrInstance instance, XrSession session, XrSpace referenceSpace);
 	void Shutdown();
 	void Update(XrTime predictedDisplayTime);
+
+	void packToSnapshot(InputSnapshot& out) const;
 
 	const std::array<XrControllerState, 2>& GetControllerStates() const { return controllerStates; }
 

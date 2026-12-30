@@ -11,6 +11,7 @@
 #include "VulkanRenderer.h"
 #include "VulkanImage.h"
 #include "platform/glfw/GlfwInput.h"
+#include "input/InputSnapshot.h"
 #include "input/InputHandler.h"
 #include "Camera.h"
 #include "TransferFunction.h"

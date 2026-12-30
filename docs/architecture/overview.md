@@ -1,6 +1,6 @@
 ```mermaid
 flowchart TD
-    subgraph HOT["HOT PATH — 90 Hz VR / PC / Headless"]
+    subgraph HOT["RENDER HOT PATH — 90 Hz VR / PC / Headless"]
         CI["Capture Input"]
         FC["FrameContext"]
         AT["Acquire Targets"]
@@ -10,15 +10,18 @@ flowchart TD
         CI --> FC --> AT --> RV --> PR --> CI
     end
 
+    subgraph PHYS["PHYSICS / HAPTICS HOT PATH — ~1000 Hz (Planned)"]
+        PH["Tool Collision / SDF / Soft Tissue"]
+    end
+
     subgraph SYNC["LOCK-FREE BOUNDARY"]
         Q["SPSC Queue"]
         DB["Atomic Double-Buffer"]
     end
 
-    subgraph SLOW["CONTROL PLANE & ASYNC"]
+    subgraph SLOW["CONTROL PLANE & ASYNC (Slow Path)"]
         CP["Control Plane"]
         AO["Async / Offline"]
-        PH["Physics / Haptics ~1000 Hz"]
     end
 
     CP --> Q

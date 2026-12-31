@@ -50,6 +50,11 @@ public:
 	void EndFrame(const XrFrameData& frameData);
 
 	const std::vector<XrSwapchainInfo>& GetSwapchains() const { return swapchains; }
+
+	const XrFrameData* GetActiveFrame() const {
+		return frameActive ? &currentFrame : nullptr;
+	}
+
 private:
 	bool CreateInstance(const std::string& appName);
 	bool InitializeSystem();
@@ -71,6 +76,9 @@ private:
 	std::vector<XrViewConfigurationView> viewConfigs;
 	std::vector<XrSwapchainInfo> swapchains;
 	int64_t colorSwapchainFormat = VK_FORMAT_B8G8R8A8_UNORM;
+
+	XrFrameData currentFrame{};
+	bool frameActive = false;
 
 	PFN_xrCreatePassthroughHTC pfnCreatePassthroughHTC = nullptr;
 	PFN_xrDestroyPassthroughHTC pfnDestroyPassthroughHTC = nullptr;

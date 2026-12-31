@@ -410,6 +410,9 @@ bool OpenXRContext::CreateSwapchains() {
 }
 
 bool OpenXRContext::BeginFrame(XrFrameData& outFrame) {
+
+    frameActive = false;
+
     outFrame = {};
     if (!sessionRunning) return false;
 
@@ -451,6 +454,9 @@ bool OpenXRContext::BeginFrame(XrFrameData& outFrame) {
         }
     }
 
+    currentFrame = outFrame;
+    frameActive = true;
+
     return true;
 }
 
@@ -479,6 +485,7 @@ bool OpenXRContext::ReleaseSwapchainImage(uint32_t eyeIndex) {
 }
 
 void OpenXRContext::EndFrame(const XrFrameData& frameData) {
+    frameActive = false;
     if (!sessionRunning) return;
 
     std::vector<XrCompositionLayerProjectionView> projectionViews;

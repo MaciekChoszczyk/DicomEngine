@@ -183,219 +183,62 @@ void DicomEngine::run() {
 	std::cout << "Engine initialized successfully!\n";
 
 	while (!vulkanWindow.shouldClose()) {
-		vulkanWindow.pollEvents();
-		if (xrContext.IsActive()) {
-			xrContext.PollEvents();
+
+		FrameBegin frameBegin = beginFrame();
+		if (!frameBegin.valid) {
+			continue;
 		}
 
-		InputSnapshot snap{};
-		snap.blockMouse = vulkanUI && ImGui::GetIO().WantCaptureMouse;
-		glfwInput.packToSnapshot(snap);
+		InputSnapshot snap = captureInput();
+		FrameContext  ctx = buildFrameContext(frameBegin, snap);
 
-		FrameState frame = inputHandler.update(snap, *camera);
+		FrameState frame{};
+		frame.time = ctx.time;
+		frame.deltaTime = ctx.deltaTime;
+		frame.isCameraMoving = ctx.isCameraMoving;
 
-		if (frame.requestedRenderMode && currentRenderMode != *frame.requestedRenderMode) {
-			currentRenderMode = *frame.requestedRenderMode;
-			if (frame.resetAccumulation) {
-				frameIndex = 0;
-			}
-		}
+		VkCommandBuffer commandBuffer = frameBegin.cmd;
+		bool xrAcquiredEye[2] = { false, false };
+		VkImage sourceImageToBlit = VK_NULL_HANDLE;
 
-		if (pendingVolumeLoad.valid() &&
-			pendingVolumeLoad.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
-			finalizeVolumeLoad(pendingVolumeLoad.get());
-		}
+		for (uint32_t i = 0; i < ctx.viewCount; ++i) {
+			sourceImageToBlit = renderView(commandBuffer, ctx.views[i].proj, ctx.views[i].view, frame, ctx.renderExtent, i);
 
-		auto commandBuffer = vulkanRenderer->beginFrame();
-
-		if (commandBuffer != VK_NULL_HANDLE) {
-			VkExtent2D extent = vulkanSwapChain->getExtent();
-
-			bool isCudaMode = (currentRenderMode == RenderMode::CudaMip ||
-				currentRenderMode == RenderMode::CudaPathTrace ||
-				currentRenderMode == RenderMode::CudaDvr);
-			VkExtent2D renderExtent = isCudaMode ? cudaExtent : extent;
-
-
-
-			glm::mat4 view = camera->getViewMatrix();
-
-			if (view != prevViewMatrix) {
-				frameIndex = 0;
-				prevViewMatrix = view;
-			}
-
-			constexpr uint32_t anyMorph = (256u | 1024u | 2048u);
-			if ((pushConstants.clipFlags & anyMorph) != 0u && (pushConstants.clipFlags & 512u) != 0u) {
-				pushConstants.morphFactor = 0.5f - 0.5f * cosf(frame.time * 1.4f);
-				frameIndex = 0;
-			}
-
-			XrFrameData xrFrame{};
-			bool xrFrameActive = xrContext.IsSessionRunning() && xrContext.BeginFrame(xrFrame);
-			bool xrAcquiredEye[2] = { false, false };
-			VkImage sourceImageToBlit = VK_NULL_HANDLE;
-
-			if (xrFrameActive && xrFrame.shouldRender && xrFrame.views.size() == 2) { // XR session active and rendering
-
-				xrInput.packToSnapshot(snap);
-
-				const auto& hands = xrInput.GetControllerStates();
-
-				const auto& left = hands[0];
-				const auto& right = hands[1];
-				bool leftGrip = left.isPoseValid && left.squeeze > 0.5f;
-				bool rightGrip = right.isPoseValid && right.squeeze > 0.5f;
-
-				bool leftTrigger = left.isPoseValid && left.trigger > 0.5f;
-				if (leftTrigger) {
-					// Normalna skierowana "przed" lewy kontroler (-Z w przestrzeni kontrolera)
-					glm::vec3 worldPlanePos = left.position;
-					glm::vec3 worldPlaneNormal = left.orientation * glm::vec3(0.0f, 0.0f, -1.0f);
-
-					// Przeniesienie płaszczyzny do układu modelu (raz na klatkę na CPU)
-					glm::mat4 invModel = glm::inverse(volumeModelMatrix);
-					glm::vec3 localPlanePos = glm::vec3(invModel * glm::vec4(worldPlanePos, 1.0f));
-					glm::vec3 localPlaneNormal = glm::normalize(glm::transpose(glm::mat3(volumeModelMatrix)) * worldPlaneNormal);
-
-					pushConstants.clipPlanePos = glm::vec4(localPlanePos, 1.0f);
-					pushConstants.clipPlaneNormal = glm::vec4(localPlaneNormal, 0.0f);
-				} else {
-					pushConstants.clipPlanePos.w = 0.0f;
-				}
-
-				if (leftGrip && rightGrip) {
-					// both hands scailing
-					glm::vec3 midPoint = 0.5f * (left.position + right.position);
-					float currentDist = glm::max(glm::distance(left.position, right.position), 0.02f);
-
-					if (!isTwoHandScaling) {
-						isTwoHandScaling = true;
-						isGrabbing = false;
-						initialHandDistance = currentDist;
-						initialModelMatrix = volumeModelMatrix;
-						initialScaleCenter = midPoint;
-					} else {
-						float scaleFactor = glm::clamp(currentDist / initialHandDistance, 0.2f, 5.0f);
-						glm::mat4 scaleAroundMid =
-							glm::translate(glm::mat4(1.0f), midPoint) *
-							glm::scale(glm::mat4(1.0f), glm::vec3(scaleFactor)) *
-							glm::translate(glm::mat4(1.0f), -initialScaleCenter);
-						volumeModelMatrix = scaleAroundMid * initialModelMatrix;
-					}
-				} else if (rightGrip) {
-					// right hand rotating
-					glm::mat4 rightMat = right.toMatrix();
-					if (!isGrabbing) {
-						isGrabbing = true;
-						isTwoHandScaling = false;
-						grabOffset = glm::inverse(rightMat) * volumeModelMatrix;
-					} else {
-						volumeModelMatrix = rightMat * grabOffset;
-					}
-				} else { // no action expected
-					isGrabbing = false;
-					isTwoHandScaling = false;
-				}
-				
-				if (hands[1].squeeze > 0.5f) {
-					std::cout << "[Right hand] pos: (" << hands[1].position.x << ", "
-						<< hands[1].position.y << ", " << hands[1].position.z << ")\n";
-				}
-
-				static bool volumePositioned = false;
-
-				static bool prevRightStickClick = false;
-				bool rightStickClick = right.isActive && right.thumbstickClick;
-
-				bool recenterPressed =
-					snap.recenterPressed ||
-					(rightStickClick && !prevRightStickClick);
-
-				prevRightStickClick = rightStickClick;
-
-				if (!volumePositioned || recenterPressed) {
-					const auto& p0 = xrFrame.views[0].pose.position;
-					const auto& p1 = xrFrame.views[1].pose.position;
-					glm::vec3 headPos = 0.5f * (glm::vec3(p0.x, p0.y, p0.z) + glm::vec3(p1.x, p1.y, p1.z));
-
-					const auto& q = xrFrame.views[0].pose.orientation;
-					glm::quat headRot(q.w, q.x, q.y, q.z);
-					glm::vec3 forward = headRot * glm::vec3(0.0f, 0.0f, -1.0f);
-					forward.y = 0.0f;
-					forward = (glm::length(forward) > 0.001f) ? glm::normalize(forward) : glm::vec3(0.0f, 0.0f, -1.0f);
-
-					glm::vec3 targetPos = headPos + forward * 0.55f;
-
-					float rawScale = activeVolume ? activeVolume->getPhysicalMaxSizeMeters() : 0.30f;
-					float baseScale = glm::clamp(rawScale, 0.02f, 0.60f);
-					volumeModelMatrix = glm::translate(glm::mat4(1.0f), targetPos) * glm::scale(glm::mat4(1.0f), glm::vec3(baseScale));
-
-
-					std::cout << "[OpenXR] baseScale = " << baseScale << " m\n";
-
-					if (!volumePositioned) {
-						float ipd = glm::distance(glm::vec3(p0.x, p0.y, p0.z), glm::vec3(p1.x, p1.y, p1.z));
-						std::cout << "[OpenXR] IPD: " << (ipd * 1000.0f) << " mm | Model placed at ("
-							<< targetPos.x << ", " << targetPos.y << ", " << targetPos.z << ")\n";
-					}
-					volumePositioned = true;
-				}
-
-				frameIndex = 0;
+			if (ctx.viewCount == 2) {
 				const auto& swapchains = xrContext.GetSwapchains();
-				for (uint32_t eye = 0; eye < 2; eye++) {
-					glm::mat4 proj = OpenXRMath::createProjectionMatrix(xrFrame.views[eye].fov, 0.002f, 100.0f);
-					glm::mat4 eyeView = OpenXRMath::createViewMatrix(xrFrame.views[eye].pose) * volumeModelMatrix; // * view
-
-					sourceImageToBlit = renderView(commandBuffer, proj, eyeView, frame, renderExtent, eye);
-
-					uint32_t xrImageIndex = 0;
-					if (xrContext.AcquireAndWaitSwapchainImage(eye, xrImageIndex)) {
-						xrAcquiredEye[eye] = true;
-						VkImage dstImage = swapchains[eye].images[xrImageIndex].image;
-						VkExtent2D dstExtent = { swapchains[eye].width, swapchains[eye].height };
-						blitImageToXrSwapchain(commandBuffer, sourceImageToBlit, renderExtent, dstImage, dstExtent);
-					}
-
-					if (eye == 0 &&
-						currentRenderMode != RenderMode::CudaMip &&
-						currentRenderMode != RenderMode::CudaPathTrace &&
-						currentRenderMode != RenderMode::CudaDvr) {
-						insertViewBarrier(commandBuffer);
-					}
+				uint32_t xrImageIndex = 0;
+				if (xrContext.AcquireAndWaitSwapchainImage(i, xrImageIndex)) {
+					xrAcquiredEye[i] = true;
+					VkImage dstImage = swapchains[i].images[xrImageIndex].image;
+					VkExtent2D dstExtent = { swapchains[i].width, swapchains[i].height };
+					blitImageToXrSwapchain(commandBuffer, sourceImageToBlit, ctx.renderExtent, dstImage, dstExtent);
 				}
-			} else { // XR session not active or not rendering, render to window
-				float aspectRatio = static_cast<float>(extent.width) / static_cast<float>(extent.height);
-				glm::mat4 proj = glm::perspective(glm::radians(45.0f), aspectRatio, 0.002f, 100.0f);
-				proj[1][1] *= -1.0f;
 
-				sourceImageToBlit = renderView(commandBuffer, proj, view, frame, extent);
-			}
-
-			vulkanRenderer->blitToSwapChain(commandBuffer, sourceImageToBlit);
-			vulkanRenderer->beginSwapChainRenderPass(commandBuffer, *vulkanRenderPass, *vulkanFramebuffers);
-			frameIndex++;
-			renderUI(commandBuffer);
-			vulkanRenderer->endSwapChainRenderPass(commandBuffer);
-			vulkanRenderer->endFrame();
-
-			if (xrFrameActive) {
-				for (uint32_t eye = 0; eye < 2; eye++) {
-					if (xrAcquiredEye[eye]) {
-						xrContext.ReleaseSwapchainImage(eye);
-					}
+				if (i == 0 && !ctx.isCudaMode) {
+					insertViewBarrier(commandBuffer);
 				}
-				xrContext.EndFrame(xrFrame);
 			}
-
 		}
 
-		glfwInput.update();
+		vulkanRenderer->blitToSwapChain(commandBuffer, sourceImageToBlit);
+		vulkanRenderer->beginSwapChainRenderPass(commandBuffer, *vulkanRenderPass, *vulkanFramebuffers);
+		frameIndex++;
+		renderUI(commandBuffer);
+		vulkanRenderer->endSwapChainRenderPass(commandBuffer);
+		vulkanRenderer->endFrame();
+
+		if (frameBegin.xrFrameActive) {
+			for (uint32_t eye = 0; eye < 2; ++eye) {
+				if (xrAcquiredEye[eye]) {
+					xrContext.ReleaseSwapchainImage(eye);
+				}
+			}
+			xrContext.EndFrame(frameBegin.xrFrame);
+		}
 	}
 
-	vkDeviceWaitIdle(vulkanDevice.getDevice());
-	std::cout << "Window closed, closing engine \n";
+		vkDeviceWaitIdle(vulkanDevice.getDevice());
+		std::cout << "Window closed, closing engine \n";
 }
 
 void DicomEngine::initVulkanPipelines() {
@@ -532,4 +375,203 @@ void DicomEngine::renderUI(VkCommandBuffer commandBuffer) {
 		frameIndex = 0;
 		transferFunction->update();
 	}
+}
+
+//void HOT_PATH() {
+// 
+//	if (!beginFrame()) return;                         
+// 
+//	InputSnapshot snap = captureInput();               
+//	FrameContext  ctx = buildFrameContext(snap);     
+// 
+//	FrameOutputs  out = renderViews(ctx);            
+// 
+//	presentAndSubmit(ctx, out);
+// 
+
+//}
+
+InputSnapshot DicomEngine::captureInput() {
+	InputSnapshot snap{};
+	snap.blockMouse = vulkanUI && ImGui::GetIO().WantCaptureMouse;
+
+	// GLFW
+	glfwInput.packToSnapshot(snap);
+	glfwInput.update();
+
+	// OPENXR
+	const XrFrameData* xrFrame = xrContext.GetActiveFrame();
+	if (xrFrame && xrFrame->shouldRender && xrFrame->views.size() == 2) {
+		xrInput.Update(xrFrame->predictedDisplayTime);
+		xrInput.packToSnapshot(snap);
+
+		const auto& p0 = xrFrame->views[0].pose.position;
+		const auto& p1 = xrFrame->views[1].pose.position;
+		const auto& q = xrFrame->views[0].pose.orientation;
+
+		snap.headPos = 0.5f * (glm::vec3(p0.x, p0.y, p0.z) + glm::vec3(p1.x, p1.y, p1.z));
+		snap.headOrientation = glm::quat(q.w, q.x, q.y, q.z);
+		snap.ipdMeters = glm::distance(glm::vec3(p0.x, p0.y, p0.z), glm::vec3(p1.x, p1.y, p1.z));
+	}
+
+	return snap;
+}
+
+FrameBegin DicomEngine::beginFrame() {
+	FrameBegin out{};
+
+	// Pump platform and XR events before syncing the frame
+	vulkanWindow.pollEvents();
+
+	if (xrContext.IsActive()) {
+		xrContext.PollEvents();
+	}
+
+	// OpenXR runs first to provide predictedDisplayTime for captureInput()
+	if (xrContext.IsSessionRunning()) {
+		out.xrFrameActive = xrContext.BeginFrame(out.xrFrame);
+	}
+
+	// Vulkan: wait on frame fence and acquire command buffer
+	out.cmd = vulkanRenderer->beginFrame();
+	if (out.cmd == VK_NULL_HANDLE) {
+		// Window minimized or swapchain unavailable; close the XR frame so the session doesn't stall
+		if (out.xrFrameActive) {
+			xrContext.EndFrame(out.xrFrame);
+			out.xrFrameActive = false;
+		}
+		out.valid = false;
+		return out;
+	}
+
+	out.valid = true;
+	return out;
+}
+
+FrameContext DicomEngine::buildFrameContext(const FrameBegin& frameBegin, const InputSnapshot& snap) {
+	FrameContext ctx{};
+
+	FrameState frame = inputHandler.update(snap, *camera);
+	ctx.time = frame.time;
+	ctx.deltaTime = frame.deltaTime;
+	ctx.isCameraMoving = frame.isCameraMoving;
+
+	if (frame.requestedRenderMode && currentRenderMode != *frame.requestedRenderMode) {
+		currentRenderMode = *frame.requestedRenderMode;
+		if (frame.resetAccumulation) {
+			frameIndex = 0;
+		}
+	}
+
+	if (pendingVolumeLoad.valid() &&
+		pendingVolumeLoad.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+		finalizeVolumeLoad(pendingVolumeLoad.get());
+	}
+
+	VkExtent2D extent = vulkanSwapChain->getExtent();
+	ctx.isCudaMode = (currentRenderMode == RenderMode::CudaMip ||
+		currentRenderMode == RenderMode::CudaPathTrace ||
+		currentRenderMode == RenderMode::CudaDvr);
+	ctx.renderExtent = ctx.isCudaMode ? cudaExtent : extent;
+
+	glm::mat4 view = camera->getViewMatrix();
+	if (view != prevViewMatrix) {
+		frameIndex = 0;
+		prevViewMatrix = view;
+	}
+
+	constexpr uint32_t anyMorph = (256u | 1024u | 2048u);
+	if ((pushConstants.clipFlags & anyMorph) != 0u && (pushConstants.clipFlags & 512u) != 0u) {
+		pushConstants.morphFactor = 0.5f - 0.5f * cosf(ctx.time * 1.4f);
+		frameIndex = 0;
+	}
+
+	if (frameBegin.xrFrameActive && frameBegin.xrFrame.shouldRender && frameBegin.xrFrame.views.size() == 2) {
+		const auto& left = snap.hands[0];
+		const auto& right = snap.hands[1];
+
+		bool leftGrip = left.isPoseValid && left.squeeze > 0.5f;
+		bool rightGrip = right.isPoseValid && right.squeeze > 0.5f;
+		bool leftTrigger = left.isPoseValid && left.trigger > 0.5f;
+
+		if (leftTrigger) {
+			glm::vec3 worldPlanePos = left.position;
+			glm::vec3 worldPlaneNormal = left.orientation * glm::vec3(0.0f, 0.0f, -1.0f);
+
+			glm::mat4 invModel = glm::inverse(volumeModelMatrix);
+			glm::vec3 localPlanePos = glm::vec3(invModel * glm::vec4(worldPlanePos, 1.0f));
+			glm::vec3 localPlaneNormal = glm::normalize(glm::transpose(glm::mat3(volumeModelMatrix)) * worldPlaneNormal);
+
+			pushConstants.clipPlanePos = glm::vec4(localPlanePos, 1.0f);
+			pushConstants.clipPlaneNormal = glm::vec4(localPlaneNormal, 0.0f);
+		} else {
+			pushConstants.clipPlanePos.w = 0.0f;
+		}
+
+		if (leftGrip && rightGrip) {
+			glm::vec3 midPoint = 0.5f * (left.position + right.position);
+			float     currentDist = glm::max(glm::distance(left.position, right.position), 0.02f);
+
+			if (!isTwoHandScaling) {
+				isTwoHandScaling = true;
+				isGrabbing = false;
+				initialHandDistance = currentDist;
+				initialModelMatrix = volumeModelMatrix;
+				initialScaleCenter = midPoint;
+			} else {
+				float scaleFactor = glm::clamp(currentDist / initialHandDistance, 0.2f, 5.0f);
+				glm::mat4 scaleAroundMid =
+					glm::translate(glm::mat4(1.0f), midPoint) *
+					glm::scale(glm::mat4(1.0f), glm::vec3(scaleFactor)) *
+					glm::translate(glm::mat4(1.0f), -initialScaleCenter);
+				volumeModelMatrix = scaleAroundMid * initialModelMatrix;
+			}
+		} else if (rightGrip) {
+			glm::mat4 rightMat = glm::translate(glm::mat4(1.0f), right.position) * glm::mat4_cast(right.orientation);
+			if (!isGrabbing) {
+				isGrabbing = true;
+				isTwoHandScaling = false;
+				grabOffset = glm::inverse(rightMat) * volumeModelMatrix;
+			} else {
+				volumeModelMatrix = rightMat * grabOffset;
+			}
+		} else {
+			isGrabbing = false;
+			isTwoHandScaling = false;
+		}
+
+		bool rightStickClick = right.isActive && right.thumbstickClick;
+		bool recenterPressed = snap.recenterPressed || (rightStickClick && !prevRightStickClick);
+		prevRightStickClick = rightStickClick;
+
+		if (!volumePositioned || recenterPressed) {
+			glm::vec3 forward = snap.headOrientation * glm::vec3(0.0f, 0.0f, -1.0f);
+			forward.y = 0.0f;
+			forward = (glm::length(forward) > 0.001f) ? glm::normalize(forward) : glm::vec3(0.0f, 0.0f, -1.0f);
+
+			glm::vec3 targetPos = snap.headPos + forward * 0.55f;
+			float rawScale = activeVolume ? activeVolume->getPhysicalMaxSizeMeters() : 0.30f;
+			float baseScale = glm::clamp(rawScale, 0.02f, 0.60f);
+
+			volumeModelMatrix = glm::translate(glm::mat4(1.0f), targetPos) * glm::scale(glm::mat4(1.0f), glm::vec3(baseScale));
+			volumePositioned = true;
+		}
+
+		frameIndex = 0;
+		ctx.viewCount = 2;
+		for (uint32_t eye = 0; eye < 2; ++eye) {
+			ctx.views[eye].proj = OpenXRMath::createProjectionMatrix(frameBegin.xrFrame.views[eye].fov, 0.002f, 100.0f);
+			ctx.views[eye].view = OpenXRMath::createViewMatrix(frameBegin.xrFrame.views[eye].pose) * volumeModelMatrix;
+		}
+	} else {
+		float aspectRatio = static_cast<float>(extent.width) / static_cast<float>(extent.height);
+		glm::mat4 proj = glm::perspective(glm::radians(45.0f), aspectRatio, 0.002f, 100.0f);
+		proj[1][1] *= -1.0f;
+
+		ctx.viewCount = 1;
+		ctx.views[0].proj = proj;
+		ctx.views[0].view = view;
+	}
+
+	return ctx;
 }

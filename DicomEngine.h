@@ -37,6 +37,30 @@
 #include <future>
 #include <array>
 
+struct FrameBegin {
+	bool            valid = false;
+	VkCommandBuffer cmd = VK_NULL_HANDLE;
+	bool            xrFrameActive = false;
+	XrFrameData     xrFrame{};
+};
+
+struct ViewParams {
+	glm::mat4 proj{ 1.0f };
+	glm::mat4 view{ 1.0f };
+};
+
+struct FrameContext {
+	float      time = 0.0f;
+	float      deltaTime = 0.0f;
+	bool       isCameraMoving = false;
+	bool       isCudaMode = false;
+	VkExtent2D renderExtent{ 0, 0 };
+
+	uint32_t   viewCount = 1; // 1 = desktop/headless, 2 = stereo VR
+	ViewParams views[2]{};
+};
+
+
 class DicomEngine {
 public:
 	explicit DicomEngine(const std::optional<std::filesystem::path>& initialVolumePath = std::nullopt, bool enableVR = true);
@@ -108,4 +132,11 @@ private:
 	float initialHandDistance = 0.0f;
 	glm::mat4 initialModelMatrix{ 1.0f };
 	glm::vec3 initialScaleCenter{ 0.0f };
+
+	bool volumePositioned = false;
+	bool prevRightStickClick = false;
+
+	FrameBegin beginFrame();
+	InputSnapshot captureInput();
+	FrameContext buildFrameContext(const FrameBegin& frameBegin, const InputSnapshot& snap);
 };

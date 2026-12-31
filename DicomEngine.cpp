@@ -183,7 +183,6 @@ void DicomEngine::run() {
 	std::cout << "Engine initialized successfully!\n";
 
 	while (!vulkanWindow.shouldClose()) {
-
 		FrameBegin frameBegin = beginFrame();
 		if (!frameBegin.valid) {
 			continue;
@@ -191,54 +190,12 @@ void DicomEngine::run() {
 
 		InputSnapshot snap = captureInput();
 		FrameContext  ctx = buildFrameContext(frameBegin, snap);
-
-		FrameState frame{};
-		frame.time = ctx.time;
-		frame.deltaTime = ctx.deltaTime;
-		frame.isCameraMoving = ctx.isCameraMoving;
-
-		VkCommandBuffer commandBuffer = frameBegin.cmd;
-		bool xrAcquiredEye[2] = { false, false };
-		VkImage sourceImageToBlit = VK_NULL_HANDLE;
-
-		for (uint32_t i = 0; i < ctx.viewCount; ++i) {
-			sourceImageToBlit = renderView(commandBuffer, ctx.views[i].proj, ctx.views[i].view, frame, ctx.renderExtent, i);
-
-			if (ctx.viewCount == 2) {
-				const auto& swapchains = xrContext.GetSwapchains();
-				uint32_t xrImageIndex = 0;
-				if (xrContext.AcquireAndWaitSwapchainImage(i, xrImageIndex)) {
-					xrAcquiredEye[i] = true;
-					VkImage dstImage = swapchains[i].images[xrImageIndex].image;
-					VkExtent2D dstExtent = { swapchains[i].width, swapchains[i].height };
-					blitImageToXrSwapchain(commandBuffer, sourceImageToBlit, ctx.renderExtent, dstImage, dstExtent);
-				}
-
-				if (i == 0 && !ctx.isCudaMode) {
-					insertViewBarrier(commandBuffer);
-				}
-			}
-		}
-
-		vulkanRenderer->blitToSwapChain(commandBuffer, sourceImageToBlit);
-		vulkanRenderer->beginSwapChainRenderPass(commandBuffer, *vulkanRenderPass, *vulkanFramebuffers);
-		frameIndex++;
-		renderUI(commandBuffer);
-		vulkanRenderer->endSwapChainRenderPass(commandBuffer);
-		vulkanRenderer->endFrame();
-
-		if (frameBegin.xrFrameActive) {
-			for (uint32_t eye = 0; eye < 2; ++eye) {
-				if (xrAcquiredEye[eye]) {
-					xrContext.ReleaseSwapchainImage(eye);
-				}
-			}
-			xrContext.EndFrame(frameBegin.xrFrame);
-		}
+		FrameOutputs  out = renderViews(frameBegin, ctx);
+		presentAndSubmit(frameBegin, ctx, out);
 	}
 
-		vkDeviceWaitIdle(vulkanDevice.getDevice());
-		std::cout << "Window closed, closing engine \n";
+	vkDeviceWaitIdle(vulkanDevice.getDevice());
+	std::cout << "Window closed, closing engine \n";
 }
 
 void DicomEngine::initVulkanPipelines() {
@@ -574,4 +531,52 @@ FrameContext DicomEngine::buildFrameContext(const FrameBegin& frameBegin, const 
 	}
 
 	return ctx;
+}
+
+FrameOutputs DicomEngine::renderViews(const FrameBegin& frameBegin, const FrameContext& ctx) {
+	FrameOutputs out{};
+
+	FrameState frame{};
+	frame.time = ctx.time;
+	frame.deltaTime = ctx.deltaTime;
+	frame.isCameraMoving = ctx.isCameraMoving;
+
+	for (uint32_t i = 0; i < ctx.viewCount; ++i) {
+		out.desktopImage = renderView(frameBegin.cmd, ctx.views[i].proj, ctx.views[i].view, frame, ctx.renderExtent, i);
+
+		if (ctx.viewCount == 2) {
+			const auto& swapchains = xrContext.GetSwapchains();
+			uint32_t xrImageIndex = 0;
+			if (xrContext.AcquireAndWaitSwapchainImage(i, xrImageIndex)) {
+				out.xrAcquiredEye[i] = true;
+				VkImage dstImage = swapchains[i].images[xrImageIndex].image;
+				VkExtent2D dstExtent = { swapchains[i].width, swapchains[i].height };
+				blitImageToXrSwapchain(frameBegin.cmd, out.desktopImage, ctx.renderExtent, dstImage, dstExtent);
+			}
+
+			if (i == 0 && !ctx.isCudaMode) {
+				insertViewBarrier(frameBegin.cmd);
+			}
+		}
+	}
+
+	return out;
+}
+
+void DicomEngine::presentAndSubmit(const FrameBegin& frameBegin, const FrameContext& ctx, const FrameOutputs& out) {
+	vulkanRenderer->blitToSwapChain(frameBegin.cmd, out.desktopImage);
+	vulkanRenderer->beginSwapChainRenderPass(frameBegin.cmd, *vulkanRenderPass, *vulkanFramebuffers);
+	frameIndex++;
+	renderUI(frameBegin.cmd);
+	vulkanRenderer->endSwapChainRenderPass(frameBegin.cmd);
+	vulkanRenderer->endFrame();
+
+	if (frameBegin.xrFrameActive) {
+		for (uint32_t eye = 0; eye < 2; ++eye) {
+			if (out.xrAcquiredEye[eye]) {
+				xrContext.ReleaseSwapchainImage(eye);
+			}
+		}
+		xrContext.EndFrame(frameBegin.xrFrame);
+	}
 }

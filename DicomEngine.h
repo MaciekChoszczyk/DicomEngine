@@ -60,6 +60,11 @@ struct FrameContext {
 	ViewParams views[2]{};
 };
 
+struct FrameOutputs {
+	VkImage  desktopImage = VK_NULL_HANDLE;
+	bool     xrAcquiredEye[2]{ false, false };
+};
+
 
 class DicomEngine {
 public:
@@ -139,4 +144,6 @@ private:
 	FrameBegin beginFrame();
 	InputSnapshot captureInput();
 	FrameContext buildFrameContext(const FrameBegin& frameBegin, const InputSnapshot& snap);
+	FrameOutputs renderViews(const FrameBegin& frameBegin, const FrameContext& ctx);
+	void presentAndSubmit(const FrameBegin& frameBegin, const FrameContext& ctx, const FrameOutputs& out);
 };

@@ -10,10 +10,88 @@
 #include <cuda/CudaMath.cuh>
 #include <device_launch_parameters.h>
 #include <surface_indirect_functions.h>
-#include <iostream>
-
 
 namespace {
+
+	__device__ inline float sampleRawHU(
+		cudaTextureObject_t volumeTex,
+		float3 uvw,
+		const WindowingPushConstant& pc
+	) {
+		float raw = tex3D<float>(volumeTex, uvw.x, uvw.y, uvw.z) * 65535.0f;
+		if (raw > 32767.0f && pc.rescaleIntercept >= -100.0f) {
+			raw -= 65536.0f;
+		}
+		return raw * pc.rescaleSlope + pc.rescaleIntercept;
+	}
+
+	__device__ inline float3 computeTetraGradient(
+		cudaTextureObject_t volumeTex,
+		float3 uvw,
+		float eps,
+		float3 scale,
+		const WindowingPushConstant& pc
+	) {
+		float k0 = sampleRawHU(volumeTex, make_float3(uvw.x + eps, uvw.y - eps, uvw.z - eps), pc);
+		float k1 = sampleRawHU(volumeTex, make_float3(uvw.x - eps, uvw.y - eps, uvw.z + eps), pc);
+		float k2 = sampleRawHU(volumeTex, make_float3(uvw.x - eps, uvw.y + eps, uvw.z - eps), pc);
+		float k3 = sampleRawHU(volumeTex, make_float3(uvw.x + eps, uvw.y + eps, uvw.z + eps), pc);
+
+		float gx = (k0 - k1 - k2 + k3);
+		float gy = (-k0 - k1 + k2 + k3);
+		float gz = (-k0 + k1 - k2 + k3);
+
+		return make_float3(-gx / scale.x, gy / scale.y, -gz / scale.z);
+	}
+
+	__device__ inline float computeVolumetricShadow(
+		cudaTextureObject_t volumeTex,
+		cudaTextureObject_t tfTex,
+		float3 startUVW,
+		float3 lightDirWorld,
+		float baseStepUVW,
+		float3 scale,
+		const WindowingPushConstant& pc,
+		float windowMin,
+		float safeWidth
+	) {
+		float3 lightDirUVW = normalize3(make_float3(
+			lightDirWorld.x / scale.x,
+			-lightDirWorld.y / scale.y,
+			lightDirWorld.z / scale.z
+		));
+
+		float opticalDepth = 0.0f;
+		float shadowStep = baseStepUVW * 2.0f;
+		float3 p = startUVW + lightDirUVW * shadowStep;
+
+		for (int s = 0; s < 4; ++s) {
+			if (p.x < 0.0f || p.x > 1.0f || p.y < 0.0f || p.y > 1.0f || p.z < 0.0f || p.z > 1.0f) {
+				break;
+			}
+			float shHU = sampleRawHU(volumeTex, p, pc);
+			if (shHU >= windowMin) {
+				float shNorm = clampf((shHU - windowMin) / safeWidth, 0.0f, 1.0f);
+				float ext = tex1D<float4>(tfTex, shNorm).w;
+				if (ext > 0.01f) {
+					float isBone = clampf((shHU - 160.0f) / 190.0f, 0.0f, 1.0f);
+					opticalDepth += ext * (0.1f + 0.4f * isBone);
+				}
+			}
+			p = p + lightDirUVW * shadowStep;
+			shadowStep *= 1.5f;
+		}
+		return expf(-opticalDepth * 2.2f);
+	}
+
+	__device__ inline float3 acesToneMapping(float3 x) {
+		const float a = 2.51f, b = 0.03f, c = 2.43f, d = 0.59f, e = 0.14f;
+		return make_float3(
+			clampf((x.x * (a * x.x + b)) / (x.x * (c * x.x + d) + e), 0.0f, 1.0f),
+			clampf((x.y * (a * x.y + b)) / (x.y * (c * x.y + d) + e), 0.0f, 1.0f),
+			clampf((x.z * (a * x.z + b)) / (x.z * (c * x.z + d) + e), 0.0f, 1.0f)
+		);
+	}
 
 	__device__ inline bool isClippedByPlanes(float3 uvw, const WindowingPushConstant& pc) {
 		uint32_t activePlanes = pc.clipFlags & 0x07u;
@@ -49,17 +127,15 @@ namespace {
 
 		return sdf > 0.0f;
 	}
-	
-	__device__ inline float sampleRawHU(
-		cudaTextureObject_t volumeTex,
-		float3 uvw,
-		const WindowingPushConstant& pc
-	) {
-		float raw = tex3D<float>(volumeTex, uvw.x, uvw.y, uvw.z) * 65535.0f;
-		if (raw > 32767.0f && pc.rescaleIntercept >= -100.0f) {
-			raw -= 65536.0f;
+
+	__device__ inline void blendClipFrame(float3& accColor, float& accAlpha, float frameAlpha) {
+		if (frameAlpha > 0.0f) {
+			const float3 frameColor = make_float3(0.15f, 0.75f, 1.0f);
+			accColor.x = accColor.x * (1.0f - frameAlpha) + frameColor.x * frameAlpha;
+			accColor.y = accColor.y * (1.0f - frameAlpha) + frameColor.y * frameAlpha;
+			accColor.z = accColor.z * (1.0f - frameAlpha) + frameColor.z * frameAlpha;
+			accAlpha = fmaxf(accAlpha, frameAlpha);
 		}
-		return raw * pc.rescaleSlope + pc.rescaleIntercept;
 	}
 
 	__global__ void buildMacroGridKernel(
@@ -101,7 +177,6 @@ namespace {
 		int idx = (cz * gridDim.y + cy) * gridDim.x + cx;
 		macroGrid[idx] = maxHU;
 	}
-
 
 	__device__ inline float hash21(uint32_t x, uint32_t y) {
 		uint32_t h = x * 374761393u + y * 668265263u;
@@ -152,40 +227,99 @@ namespace {
 		float ndcX = u * 2.0f - 1.0f;
 		float ndcY = v * 2.0f - 1.0f;
 
-		float4 nearWorld = mulMat4(pc.invViewProj, make_float4(ndcX, ndcY, 0.0f, 1.0f));
-
 		float3 rayOrigin = make_float3(pc.cameraPos.x, pc.cameraPos.y, pc.cameraPos.z);
 		float4 farWorld = mulMat4(pc.invViewProj, make_float4(ndcX, ndcY, 1.0f, 1.0f));
 		float3 farPoint = make_float3(farWorld.x / farWorld.w, farWorld.y / farWorld.w, farWorld.z / farWorld.w);
 		float3 rayDir = normalize3(farPoint - rayOrigin);
 
 		float3 scale = make_float3(pc.volumeScale.x, pc.volumeScale.y, pc.volumeScale.z);
-		float3 boxMin = -0.5f * scale;
-		float3 boxMax = 0.5f * scale;
+		float3 boxMin = make_float3(-0.5f * scale.x, -0.5f * scale.y, -0.5f * scale.z);
+		float3 boxMax = make_float3(0.5f * scale.x, 0.5f * scale.y, 0.5f * scale.z);
 
-		float tEnter = 0.0f;
-		float tExit = 0.0f;
+		// Compute clip-plane outline frame before AABB test so it's visible outside the volume too
+		float planeFrameAlpha = 0.0f;
+		if (pc.clipPlanePos.w > 0.5f) {
+			float3 planePos = make_float3(pc.clipPlanePos.x, pc.clipPlanePos.y, pc.clipPlanePos.z);
+			float3 planeN = normalize3(make_float3(pc.clipPlaneNormal.x, pc.clipPlaneNormal.y, pc.clipPlaneNormal.z));
+			float denom = dot3(rayDir, planeN);
+			if (fabsf(denom) > 1e-6f) {
+				float hitT = dot3(planePos - rayOrigin, planeN) / denom;
+				if (hitT > 0.0f) {
+					float3 hitP = rayOrigin + rayDir * hitT;
+					float3 rel = hitP - planePos;
 
-		if (!intersectAABB(rayOrigin, rayDir, boxMin, boxMax, tEnter, tExit)) {
-			surf2Dwrite(make_float4(0.0f, 0.0f, 0.0f, 0.0f), outputSurface, x * sizeof(float4), y); // 0 alpha for vr passthrough
-			return;
+					float3 upRef = (fabsf(planeN.y) < 0.9f) ? make_float3(0.0f, 1.0f, 0.0f) : make_float3(1.0f, 0.0f, 0.0f);
+					float3 uAxis = normalize3(cross3(upRef, planeN));
+					float3 vAxis = cross3(planeN, uAxis);
+
+					float halfSize = 0.55f * fmaxf(scale.x, fmaxf(scale.y, scale.z));
+					float border = 0.008f;
+
+					float ax = fabsf(dot3(rel, uAxis));
+					float ay = fabsf(dot3(rel, vAxis));
+
+					bool inOuter = (ax <= halfSize) && (ay <= halfSize);
+					bool inInner = (ax <= halfSize - border) && (ay <= halfSize - border);
+					if (inOuter && !inInner) {
+						planeFrameAlpha = 0.85f;
+					}
+				}
+			}
 		}
-
-		float stepSize = 0.004f;
-		int maxSteps = 512;
-
-		float safeWidth = fmaxf(pc.windowWidth, 1.0f);
-		float windowMin = pc.windowCenter - 0.5f * safeWidth;
 
 		float3 accColor = make_float3(0.0f, 0.0f, 0.0f);
 		float accAlpha = 0.0f;
+
+		float tEnter = 0.0f;
+		float tExit = 0.0f;
+		if (!intersectAABB(rayOrigin, rayDir, boxMin, boxMax, tEnter, tExit)) {
+			blendClipFrame(accColor, accAlpha, planeFrameAlpha);
+			surf2Dwrite(make_float4(accColor.x, accColor.y, accColor.z, accAlpha), outputSurface, x * sizeof(float4), y);
+			return;
+		}
+
+		// Analytic clip-plane trimming (clean cut with no white cross-section fill)
+		if (pc.clipPlanePos.w > 0.5f) {
+			float3 planePos = make_float3(pc.clipPlanePos.x, pc.clipPlanePos.y, pc.clipPlanePos.z);
+			float3 planeNormal = normalize3(make_float3(pc.clipPlaneNormal.x, pc.clipPlaneNormal.y, pc.clipPlaneNormal.z));
+
+			float3 pEnter = rayOrigin + rayDir * tEnter;
+			float3 pExit = rayOrigin + rayDir * tExit;
+			float dEnter = dot3(pEnter - planePos, planeNormal);
+			float dExit = dot3(pExit - planePos, planeNormal);
+
+			if (dEnter > 0.0f && dExit > 0.0f) {
+				blendClipFrame(accColor, accAlpha, planeFrameAlpha);
+				surf2Dwrite(make_float4(accColor.x, accColor.y, accColor.z, accAlpha), outputSurface, x * sizeof(float4), y);
+				return;
+			}
+
+			float denom = dot3(rayDir, planeNormal);
+			if (fabsf(denom) > 1e-6f) {
+				float hitT = dot3(planePos - rayOrigin, planeNormal) / denom;
+				if (dEnter > 0.0f) {
+					tEnter = fmaxf(tEnter, hitT);
+				} else if (dExit > 0.0f) {
+					tExit = fminf(tExit, hitT);
+				}
+			}
+		}
+
+		constexpr int NUM_STEPS = 512;
+		float3 extent = boxMax - boxMin;
+		float maxExtent = sqrtf(dot3(extent, extent));
+		float stepSize = maxExtent / static_cast<float>(NUM_STEPS);
+		float baseStepUVW = 1.0f / static_cast<float>(NUM_STEPS);
+
+		float safeWidth = fmaxf(pc.windowWidth, 1.0f);
+		float windowMin = pc.windowCenter - 0.5f * safeWidth;
 
 		float jitter = hash21(x, y);
 		float t = tEnter + jitter * stepSize;
 
 		float3 uvwDir = make_float3(
 			rayDir.x / scale.x,
-			-rayDir.y / scale.y, // minus, bo odwracamy oś Y!
+			-rayDir.y / scale.y,
 			rayDir.z / scale.z
 		);
 
@@ -201,41 +335,22 @@ namespace {
 			1.0f / static_cast<float>(gridDim.z)
 		);
 
-		const float opacityScale = stepSize * 128.0f;
+		float3 viewDir = make_float3(-rayDir.x, -rayDir.y, -rayDir.z);
+		float3 camRight = normalize3(cross3(viewDir, make_float3(0.0f, 1.0f, 0.001f)));
+		float3 camUp = cross3(camRight, viewDir);
 
-		float tPlane = -1.0f;
-		if (pc.clipPlanePos.w > 0.5f) {
-			float3 planePos = make_float3(pc.clipPlanePos.x, pc.clipPlanePos.y, pc.clipPlanePos.z);
-			float3 planeNormal = make_float3(pc.clipPlaneNormal.x, pc.clipPlaneNormal.y, pc.clipPlaneNormal.z);
-			float denom = rayDir.x * planeNormal.x + rayDir.y * planeNormal.y + rayDir.z * planeNormal.z;
-			if (fabsf(denom) > 1e-6f) {
-				float3 p0o = planePos - rayOrigin;
-				float hitT = (p0o.x * planeNormal.x + p0o.y * planeNormal.y + p0o.z * planeNormal.z) / denom;
-				if (hitT >= tEnter && hitT <= tExit) {
-					tPlane = hitT;
-				}
-			}
-		}
+		float3 keyLightDir = normalize3(viewDir * 0.45f + camRight * 0.55f + camUp * 0.70f);
+		float3 fillLightDir = normalize3(viewDir * 0.60f - camRight * 0.70f - camUp * 0.30f);
+		float3 halfVec = normalize3(keyLightDir + viewDir);
 
+		const float refStep = 1.0f / 512.0f;
 
-		for (int i = 0; i < maxSteps; ++i) {
+		for (int i = 0; i < NUM_STEPS; ++i) {
 			if (t > tExit || accAlpha >= 0.99f) {
 				break;
 			}
 
 			float3 pos = rayOrigin + rayDir * t;
-
-			if (pc.clipPlanePos.w > 0.5f) {
-				float3 planePos = make_float3(pc.clipPlanePos.x, pc.clipPlanePos.y, pc.clipPlanePos.z);
-				float3 planeNormal = make_float3(pc.clipPlaneNormal.x, pc.clipPlaneNormal.y, pc.clipPlaneNormal.z);
-				float3 diff = pos - planePos;
-				float dist = diff.x * planeNormal.x + diff.y * planeNormal.y + diff.z * planeNormal.z;
-				if (dist > 0.0f) {
-					t += stepSize;
-					continue;
-				}
-			}
-
 			float3 uvw = (pos - boxMin) / scale;
 			uvw.y = 1.0f - uvw.y;
 
@@ -256,16 +371,15 @@ namespace {
 				float nextV = (uvwDir.y > 0.0f ? static_cast<float>(cy + 1) : static_cast<float>(cy)) * cellSize.y;
 				float nextW = (uvwDir.z > 0.0f ? static_cast<float>(cz + 1) : static_cast<float>(cz)) * cellSize.z;
 
-				// Ile "t" (w przestrzeni świata) dzieli nas od każdej z trzech ścianek?
-				float dtX = (uvwDir.x != 0.0f && fabsf(uvwDir.x) > 1e-8f) ? (nextU - uvw.x) * invUvwDir.x : 1e30f;
-				float dtY = (uvwDir.y != 0.0f && fabsf(uvwDir.y) > 1e-8f) ? (nextV - uvw.y) * invUvwDir.y : 1e30f;
-				float dtZ = (uvwDir.z != 0.0f && fabsf(uvwDir.z) > 1e-8f) ? (nextW - uvw.z) * invUvwDir.z : 1e30f;
+				float dtX = (fabsf(uvwDir.x) > 1e-8f) ? (nextU - uvw.x) * invUvwDir.x : 1e30f;
+				float dtY = (fabsf(uvwDir.y) > 1e-8f) ? (nextV - uvw.y) * invUvwDir.y : 1e30f;
+				float dtZ = (fabsf(uvwDir.z) > 1e-8f) ? (nextW - uvw.z) * invUvwDir.z : 1e30f;
 
-				// Wybieramy NAJBLIŻSZĄ ściankę wyjścia z kostki
 				float dtExit = fminf(fminf(dtX, dtY), dtZ);
 
-				// Skok za krawędź kostki (+ mały epsilon, żeby nie utknąć w tej samej komórce)
-				t += fmaxf(dtExit, 0.0f) + 1e-4f + jitter * stepSize;
+				float skipDist = fmaxf(dtExit, 0.0f) + 1e-4f;
+				float skipSteps = floorf(skipDist / stepSize) + 1.0f;
+				t += skipSteps * stepSize;
 				continue;
 			}
 
@@ -275,13 +389,60 @@ namespace {
 				float normHU = clampf((hu - windowMin) / safeWidth, 0.0f, 1.0f);
 				float4 tf = tex1D<float4>(tfTex, normHU);
 
-				if (tf.w > 0.001f) {
-					float alpha = clampf(tf.w * opacityScale, 0.0f, 1.0f);
-					float weight = (1.0f - accAlpha) * alpha;
+				if (tf.w > 0.0005f) {
+					float boneMask = clampf((hu - 200.0f) / 300.0f, 0.0f, 1.0f);
+					float roughness = 0.45f * (1.0f - boneMask) + 0.14f * boneMask;
+					float sssAmount = 0.70f * (1.0f - boneMask) + 0.05f * boneMask;
 
-					accColor.x += weight * tf.x;
-					accColor.y += weight * tf.y;
-					accColor.z += weight * tf.z;
+					// Beer-Lambert exponential alpha correction
+					float sampleAlpha = 1.0f - powf(fmaxf(1.0f - tf.w, 0.0001f), stepSize / refStep);
+					sampleAlpha = clampf(sampleAlpha, 0.0f, 1.0f);
+
+					float3 grad = computeTetraGradient(volumeTex, uvw, 0.0025f, scale, pc);
+					float gradMag = sqrtf(dot3(grad, grad));
+					float3 normal = (gradMag > 2.0f) ? (grad * (1.0f / gradMag)) : viewDir;
+
+					float surfaceFactor = clampf(gradMag / 180.0f, 0.08f, 1.4f);
+					sampleAlpha *= (surfaceFactor * (1.0f - boneMask) + boneMask);
+					sampleAlpha = clampf(sampleAlpha, 0.0f, 1.0f);
+
+					float shadow = 1.0f;
+					if ((1.0f - accAlpha) * sampleAlpha > 0.015f) {
+						shadow = computeVolumetricShadow(
+							volumeTex, tfTex, uvw, keyLightDir, baseStepUVW, scale, pc, windowMin, safeWidth
+						);
+					}
+
+					float cavityAO = clampf(0.40f + 0.60f * shadow, 0.25f, 1.0f);
+
+					float NdotL = fabsf(dot3(normal, keyLightDir));
+					float wrap = sssAmount * 0.45f;
+					float diffKey = fmaxf(0.0f, (NdotL + wrap) / (1.0f + wrap));
+					float diffFill = fabsf(dot3(normal, fillLightDir)) * 0.28f;
+
+					float NdotH = fabsf(dot3(normal, halfVec));
+					float specPow = 20.0f + (80.0f - 20.0f) * (1.0f - roughness);
+					float specStr = (0.15f + 0.40f * boneMask) * clampf(gradMag / 100.0f, 0.0f, 1.0f);
+					float specVal = powf(NdotH, specPow) * specStr * shadow;
+					float3 specular = make_float3(1.0f, 0.98f, 0.94f) * specVal;
+
+					float NdotV = clampf(fabsf(dot3(normal, viewDir)), 0.0f, 1.0f);
+					float fresnel = powf(1.0f - NdotV, 3.5f);
+					float3 rimLight = make_float3(0.85f, 0.90f, 1.0f) * (fresnel * 0.22f * cavityAO);
+
+					float3 albedo = make_float3(tf.x, tf.y, tf.z);
+					float3 sssColor = make_float3(0.90f, 0.18f, 0.10f) * (diffKey * sssAmount * 0.35f * shadow);
+					float3 ambient = make_float3(
+						albedo.x * 0.20f * cavityAO,
+						albedo.y * 0.18f * cavityAO,
+						albedo.z * 0.22f * cavityAO
+					);
+					float3 direct = albedo * (diffKey * shadow * 0.85f + diffFill * cavityAO);
+					float3 sssTerm = make_float3(sssColor.x * albedo.x, sssColor.y * albedo.y, sssColor.z * albedo.z);
+					float3 litColor = ambient + direct + sssTerm + specular + rimLight;
+
+					float weight = (1.0f - accAlpha) * sampleAlpha;
+					accColor = accColor + litColor * weight;
 					accAlpha += weight;
 				}
 			}
@@ -289,17 +450,13 @@ namespace {
 			t += stepSize;
 		}
 
-		if (tPlane > 0.0f) {
-			accColor.x = accColor.x * 0.85f + 0.05f;
-			accColor.y = accColor.y * 0.85f + 0.25f;
-			accColor.z = accColor.z * 0.85f + 0.45f;
-		}
+		accColor = acesToneMapping(accColor * 1.15f);
+		blendClipFrame(accColor, accAlpha, planeFrameAlpha);
 		surf2Dwrite(make_float4(accColor.x, accColor.y, accColor.z, accAlpha), outputSurface, x * sizeof(float4), y);
 	}
-} 
+}
 
 void CudaDvrPipeline::onResize(uint32_t width, uint32_t height) {
-
 }
 
 CudaDvrPipeline::~CudaDvrPipeline() {
@@ -327,7 +484,7 @@ void CudaDvrPipeline::render(const CudaFrameContext& ctx) {
 		(ctx.height + block.y - 1) / block.y
 	);
 
-	dvrKernel KERNEL_LAUNCH(grid, block, 0, ctx.stream) (
+	dvrKernel KERNEL_LAUNCH(grid, block, 0, ctx.stream)(
 		ctx.volumeTex3D,
 		ctx.tfTex1d,
 		ctx.outputSurface,
@@ -336,17 +493,15 @@ void CudaDvrPipeline::render(const CudaFrameContext& ctx) {
 		ctx.pc,
 		d_macroGrid,
 		macroGridDim
-	);
-
-};
+		);
+}
 
 void CudaDvrPipeline::rebuildMacroGrid(const CudaFrameContext& ctx) {
 	if (d_macroGrid == nullptr) {
-		macroGridDim = make_int3(32, 32, 32); // 32 768 kostek = ~128 KB (mieści się w L2!)
+		macroGridDim = make_int3(32, 32, 32); // 32 768 cells = ~128 KB (fits in L2)
 		size_t totalCells = static_cast<size_t>(macroGridDim.x) * macroGridDim.y * macroGridDim.z;
 		cudaMalloc(&d_macroGrid, totalCells * sizeof(float));
 	}
-
 
 	dim3 block(4, 4, 4);
 	dim3 grid(
@@ -362,11 +517,7 @@ void CudaDvrPipeline::rebuildMacroGrid(const CudaFrameContext& ctx) {
 		ctx.pc
 		);
 
-
-	//
 	cachedVolumeTex = ctx.volumeTex3D;
 	cachedSlope = ctx.pc.rescaleSlope;
 	cachedIntercept = ctx.pc.rescaleIntercept;
-	//
-
 }

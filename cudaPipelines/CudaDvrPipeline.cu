@@ -53,6 +53,7 @@ namespace {
 		float3 scale,
 		const WindowingPushConstant& pc,
 		float windowMin,
+		float windowMax,
 		float safeWidth
 	) {
 		float3 lightDirUVW = normalize3(make_float3(
@@ -70,7 +71,7 @@ namespace {
 				break;
 			}
 			float shHU = sampleRawHU(volumeTex, p, pc);
-			if (shHU >= windowMin) {
+			if (shHU >= windowMin && shHU <= windowMax) {
 				float shNorm = clampf((shHU - windowMin) / safeWidth, 0.0f, 1.0f);
 				float ext = tex1D<float4>(tfTex, shNorm).w;
 				if (ext > 0.01f) {
@@ -227,8 +228,10 @@ namespace {
 		float ndcX = u * 2.0f - 1.0f;
 		float ndcY = v * 2.0f - 1.0f;
 
-		float3 rayOrigin = make_float3(pc.cameraPos.x, pc.cameraPos.y, pc.cameraPos.z);
+		float4 nearWorld = mulMat4(pc.invViewProj, make_float4(ndcX, ndcY, 0.0f, 1.0f));
 		float4 farWorld = mulMat4(pc.invViewProj, make_float4(ndcX, ndcY, 1.0f, 1.0f));
+
+		float3 rayOrigin = make_float3(nearWorld.x / nearWorld.w, nearWorld.y / nearWorld.w, nearWorld.z / nearWorld.w);
 		float3 farPoint = make_float3(farWorld.x / farWorld.w, farWorld.y / farWorld.w, farWorld.z / farWorld.w);
 		float3 rayDir = normalize3(farPoint - rayOrigin);
 
@@ -313,6 +316,7 @@ namespace {
 
 		float safeWidth = fmaxf(pc.windowWidth, 1.0f);
 		float windowMin = pc.windowCenter - 0.5f * safeWidth;
+		float windowMax = pc.windowCenter + 0.5f * safeWidth;
 
 		float jitter = hash21(x, y);
 		float t = tEnter + jitter * stepSize;
@@ -376,7 +380,6 @@ namespace {
 				float dtZ = (fabsf(uvwDir.z) > 1e-8f) ? (nextW - uvw.z) * invUvwDir.z : 1e30f;
 
 				float dtExit = fminf(fminf(dtX, dtY), dtZ);
-
 				float skipDist = fmaxf(dtExit, 0.0f) + 1e-4f;
 				float skipSteps = floorf(skipDist / stepSize) + 1.0f;
 				t += skipSteps * stepSize;
@@ -385,31 +388,32 @@ namespace {
 
 			float hu = sampleRawHU(volumeTex, uvw, pc);
 
-			if (hu >= windowMin) {
+			if (hu >= windowMin && hu <= windowMax) {
 				float normHU = clampf((hu - windowMin) / safeWidth, 0.0f, 1.0f);
 				float4 tf = tex1D<float4>(tfTex, normHU);
 
-				if (tf.w > 0.0005f) {
+				if (tf.w > 0.002f) {
 					float boneMask = clampf((hu - 200.0f) / 300.0f, 0.0f, 1.0f);
 					float roughness = 0.45f * (1.0f - boneMask) + 0.14f * boneMask;
 					float sssAmount = 0.70f * (1.0f - boneMask) + 0.05f * boneMask;
 
-					// Beer-Lambert exponential alpha correction
-					float sampleAlpha = 1.0f - powf(fmaxf(1.0f - tf.w, 0.0001f), stepSize / refStep);
-					sampleAlpha = clampf(sampleAlpha, 0.0f, 1.0f);
-
 					float3 grad = computeTetraGradient(volumeTex, uvw, 0.0025f, scale, pc);
 					float gradMag = sqrtf(dot3(grad, grad));
-					float3 normal = (gradMag > 2.0f) ? (grad * (1.0f / gradMag)) : viewDir;
+					float3 normal = (gradMag > 1e-4f) ? (grad * (1.0f / gradMag)) : viewDir;
 
-					float surfaceFactor = clampf(gradMag / 180.0f, 0.08f, 1.4f);
-					sampleAlpha *= (surfaceFactor * (1.0f - boneMask) + boneMask);
-					sampleAlpha = clampf(sampleAlpha, 0.0f, 1.0f);
+					// Match PathTrace: suppress flat background/air, keep sharp boundaries
+					float edgeNorm = (gradMag / safeWidth) * 22.0f;
+					float surfaceFactor = clampf(edgeNorm, 0.0f, 1.0f);
+					float edgeModulation = 0.05f + 0.95f * surfaceFactor;
+
+					// Beer-Lambert exponential alpha correction + edgeModulation
+					float sampleAlpha = 1.0f - powf(fmaxf(1.0f - tf.w, 0.0001f), stepSize / refStep);
+					sampleAlpha = clampf(sampleAlpha * edgeModulation, 0.0f, 1.0f);
 
 					float shadow = 1.0f;
 					if ((1.0f - accAlpha) * sampleAlpha > 0.015f) {
 						shadow = computeVolumetricShadow(
-							volumeTex, tfTex, uvw, keyLightDir, baseStepUVW, scale, pc, windowMin, safeWidth
+							volumeTex, tfTex, uvw, keyLightDir, baseStepUVW, scale, pc, windowMin, windowMax, safeWidth
 						);
 					}
 
@@ -430,7 +434,11 @@ namespace {
 					float fresnel = powf(1.0f - NdotV, 3.5f);
 					float3 rimLight = make_float3(0.85f, 0.90f, 1.0f) * (fresnel * 0.22f * cavityAO);
 
-					float3 albedo = make_float3(tf.x, tf.y, tf.z);
+					float3 albedo = powf3(make_float3(
+						clampf(tf.x, 0.0f, 1.0f),
+						clampf(tf.y, 0.0f, 1.0f),
+						clampf(tf.z, 0.0f, 1.0f)
+					), 2.2f);
 					float3 sssColor = make_float3(0.90f, 0.18f, 0.10f) * (diffKey * sssAmount * 0.35f * shadow);
 					float3 ambient = make_float3(
 						albedo.x * 0.20f * cavityAO,
@@ -451,6 +459,7 @@ namespace {
 		}
 
 		accColor = acesToneMapping(accColor * 1.15f);
+		accColor = powf3(accColor, 1.0f / 2.2f);
 		blendClipFrame(accColor, accAlpha, planeFrameAlpha);
 		surf2Dwrite(make_float4(accColor.x, accColor.y, accColor.z, accAlpha), outputSurface, x * sizeof(float4), y);
 	}

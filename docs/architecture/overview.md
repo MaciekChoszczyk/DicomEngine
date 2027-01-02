@@ -1,34 +1,13 @@
 ```mermaid
+%%{init: {'flowchart': {'subGraphTitleMargin': {'top': 10, 'bottom': 28}}}}%%
 flowchart TD
-    subgraph HOT["RENDER HOT PATH — 90 Hz VR / PC / Headless"]
-        CI["Capture Input"]
-        FC["FrameContext"]
-        AT["Acquire Targets"]
-        RV["Render Views"]
-        PR["Present / Submit"]
+    subgraph HOT["RENDER HOT PATH — 90 Hz VR"]
+        BF["Begin Frame<br/>(pollEvents, OpenXR, Vulkan)"]
+        CI["Capture Input<br/>(GLFW + OpenXR poses)"]
+        FC["Build FrameContext<br/>(camera, clipping, views)"]
+        RV["Render Views<br/>(1× Desktop / 2× VR eye)"]
+        PR["Present & Submit<br/>(XR blit, ImGui, EndFrame)"]
 
-        CI --> FC --> AT --> RV --> PR --> CI
+        BF --> CI --> FC --> RV --> PR --> BF
     end
-
-    subgraph PHYS["PHYSICS / HAPTICS HOT PATH — ~1000 Hz (Planned)"]
-        PH["Tool Collision / SDF / Soft Tissue"]
-    end
-
-    subgraph SYNC["LOCK-FREE BOUNDARY"]
-        Q["SPSC Queue"]
-        DB["Atomic Double-Buffer"]
-    end
-
-    subgraph SLOW["CONTROL PLANE & ASYNC (Slow Path)"]
-        CP["Control Plane"]
-        AO["Async / Offline"]
-    end
-
-    CP --> Q
-    AO --> Q
-    PH --> DB
-    Q --> CI
-    DB --> CI
-    CI -. "Job Requests" .-> Q
-    Q -.-> AO
 ```
